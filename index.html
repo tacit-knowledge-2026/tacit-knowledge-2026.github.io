@@ -576,8 +576,6 @@
 
   addEventListener('resize', layout);
   layout();
-  /* 이미 누군가 한참 다듬은 자리에서 시작한다 */
-  for (const e of els) remember(relations(e, .8), .16);
   (function loop(now) { draw(now); requestAnimationFrame(loop); })(performance.now());
 })();
 </script>
