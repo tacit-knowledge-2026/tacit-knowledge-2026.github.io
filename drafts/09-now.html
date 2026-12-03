@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>지금 · Now</title>
+<style>
+  :root { --bg: #0b0a08; color-scheme: dark; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); overscroll-behavior: none; }
+  body { cursor: none; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent;
+         padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  canvas { position: fixed; left: 0; top: 0; width: 100%; height: 100%; display: block; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(() => {
+  const cv = document.getElementById('c');
+  const gl = cv.getContext('webgl', { antialias: false, alpha: false });
+  if (!gl) return;
+
+  const VS = 'attribute vec2 p; void main() { gl_Position = vec4(p, 0., 1.); }';
+  const COMMON = `
+    precision highp float;
+    uniform vec2 R; uniform float T;
+    float h(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+    float n(vec2 p) { vec2 i = floor(p), f = fract(p), u = f * f * (3. - 2. * f);
+      return mix(mix(h(i), h(i + vec2(1., 0.)), u.x), mix(h(i + vec2(0., 1.)), h(i + vec2(1., 1.)), u.x), u.y); }
+    // 창으로 든 볕의 자리: 기울어진 사각형. 해를 따라 아주 천천히 옮겨 간다
+    float windowPatch(vec2 p) {
+      float m = min(R.x, R.y);
+      vec2 q = p - R * .5 - vec2(.035 * R.x * sin(T / 170.), .025 * R.y * sin(T / 230. + 1.));
+      vec2 r = vec2(q.x * .99755 - q.y * .06994, q.x * .06994 + q.y * .99755);
+      r.x += .3 * r.y * min(1., R.x / R.y);
+      vec2 d = abs(r) - vec2(R.x * .36, R.y * .3);
+      return 1. - smoothstep(-.006 * m, .006 * m, max(d.x, d.y));
+    }`;
+
+  /* 1. 빛: 잎 사이 작은 틈마다 해의 둥근 상이 맺히고, 먼 가지가 그 위로 크게 그늘을 드리운다 */
+  const FS_LIGHT = COMMON + `
+    vec4 h4(vec2 p) { vec4 q = fract(p.xyxy * vec4(.1031, .103, .0973, .1099)); q += dot(q, q.wzxy + 33.33); return fract((q.xxyz + q.yzzw) * q.zywx); }
+    vec2 sway(float t, float ph) {
+      float g = .35 + .65 * smoothstep(.2, .8, n(vec2(t * .05, 3.7)));          // 잦아들었다 이는 바람
+      return g * vec2(sin(t * .7 + ph) + .45 * sin(t * 1.53 + 1.3 + .7 * ph) + .2 * sin(t * 3.1 + 2.1),
+                      .4 * sin(t * .53 + .7 + ph) + .2 * sin(t * 2.3 + 3.));
+    }
+    void main() {
+      vec2 p = gl_FragCoord.xy;
+      if (windowPatch(p) < .001) { gl_FragColor = vec4(0.); return; }
+      float m = min(R.x, R.y);
+      vec2 u = p / m;
+      vec2 pp = p - sway(T, 6.2832 * n(u * 1.1 + 4.)) * .011 * m;
+      float cs = .027 * m, rs = .0165 * m;
+      const vec2 AX = vec2(.8139, -.5810), AY = vec2(.5810, .8139);
+      vec2 gi = floor(pp / cs);
+      float acc = 0.;
+      for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) {
+        vec2 id = gi + vec2(float(i), float(j));
+        vec4 r = h4(id + 71.);
+        if (r.x > .7) continue;
+        float g = cs * (.1 + .48 * r.w * r.w) * (.5 + .5 * sin(T * (1.5 + 2.4 * r.z) + 6.2832 * r.y));   // 잎이 뒤집히며 틈이 열리고 닫힌다
+        float dr = rs * (.72 + .56 * r.y);                                                                // 잎의 높이에 따라 상의 크기
+        vec2 c = (id + .15 + .7 * r.yz) * cs + cs * .07 * vec2(sin(T * (2.1 + r.x) + 9. * r.w), cos(T * (1.7 + r.w) + 7. * r.x));
+        vec2 d = pp - c;
+        float e = length(vec2(dot(d, AX) / 1.42, dot(d, AY)));
+        float pk = min(g, dr) / dr;
+        acc += pk * pk * (1. - smoothstep(abs(dr - g), dr + g + .75, e));
+      }
+      vec2 v = u * 2.3 + sway(T * .8 + 11., 2.) * .022 + vec2(5.3, 1.7);
+      float B = smoothstep(.34, .7, .55 * n(v) + .3 * n(v * 2.07 + 3.) + .15 * n(v * 4.3 + 1.));
+      float L = acc * B * 7.5;
+      gl_FragColor = vec4(1. - exp(-L) + (h(p) - .5) / 255., 0., 0., 1.);
+    }`;
+
+  /* 2. 벽: 회벽 위의 볕. 놓아 준 순간은 잠시 겹쳐 남는다. 멈춘 동안에는 입자가 앉는다 */
+  const FS_WALL = COMMON + `
+    uniform sampler2D A, G; uniform float ST, RT, GW;
+    float fb(vec2 p) { return .5 * n(p) + .3 * n(p * 2.1 + 3.1) + .2 * n(p * 4.3 + 7.7); }
+    void main() {
+      vec2 p = gl_FragCoord.xy, uv = p / R;
+      float m = min(R.x, R.y), win = windowPatch(p);
+      float L = texture2D(A, uv).r, Lg = texture2D(G, uv).r;
+      L = 1. - (1. - L) * (1. - .8 * GW * Lg);
+      float tex = fb(p / m * 40.) - .5, fine = h(p * .73) - .5;
+      vec3 sun = vec3(1., .82, .6), sky = vec3(.42, .5, .62), wall = vec3(.0062, .0056, .005);
+      vec3 lin = wall * (1. + .9 * tex) + win * (sky * .03 * (1. + .7 * tex) + sun * 1.6 * L * (1. + .5 * tex + .1 * fine));
+      lin *= 1. - .25 * smoothstep(.45, 1.25, length(uv - .5) * 1.6);
+      vec3 col = pow(1. - exp(-lin * 1.4), vec3(1. / 2.2));
+      col += (h(p + RT * 61.) - .5) * (.012 + .085 * ST) * (.35 + col);
+      gl_FragColor = vec4(col, 1.);
+    }`;
+
+  const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(s)); return s; };
+  const program = fs => { const pr = gl.createProgram(); gl.attachShader(pr, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, fs));
+    gl.bindAttribLocation(pr, 0, 'p'); gl.linkProgram(pr); const c = {}; return { pr, u: k => k in c ? c[k] : (c[k] = gl.getUniformLocation(pr, k)) }; };
+  const light = program(FS_LIGHT), wall = program(FS_WALL);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+  const targets = [0, 1].map(() => {
+    const t = gl.createTexture(), f = gl.createFramebuffer();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return { t, f };
+  });
+  let cur = 0, ghostW = 0, stale = true;
+  function resize() {
+    const s = Math.min(window.devicePixelRatio || 1, Math.sqrt(640000 / (innerWidth * innerHeight)));
+    cv.width = Math.max(2, Math.round(innerWidth * s)); cv.height = Math.max(2, Math.round(innerHeight * s));
+    for (const { t, f } of targets) {
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, cv.width, cv.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+      gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    ghostW = 0; stale = true;
+  }
+
+  /* 누르고 있는 동안 바람이 잦아들어 멈춘다. 놓으면 다시 분다 */
+  const pace = matchMedia('(prefers-reduced-motion: reduce)').matches ? .4 : 1;
+  let sim = 200 + Math.random() * 800, flow = 1, holding = false, still = false;
+  const press = () => { holding = true; }, release = () => { holding = false; };
+  addEventListener('pointerdown', e => { if (e.pointerType !== 'mouse' || e.button === 0) press(); });
+  addEventListener('pointerup', release); addEventListener('pointercancel', release); addEventListener('blur', release);
+  addEventListener('keydown', e => { if (e.code === 'Space') { press(); e.preventDefault(); } });
+  addEventListener('keyup', e => { if (e.code === 'Space') release(); });
+
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(.05, (now - last) / 1000); last = now;
+    flow += ((holding ? 0 : 1) - flow) * (1 - Math.exp(-dt * 2.6));
+    if (flow < .003) flow = 0;
+    if (holding && flow < .35) still = true;
+    if (!holding && still) { still = false; cur ^= 1; ghostW = 1; stale = true; }   // 붙잡았던 장면은 옆으로 비켜 두고
+    ghostW *= Math.exp(-dt / 2.2); if (ghostW < .004) ghostW = 0;
+    sim += dt * flow * pace;
+
+    if (flow > 0 || stale) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, targets[cur].f); gl.viewport(0, 0, cv.width, cv.height);
+      gl.useProgram(light.pr);
+      gl.uniform2f(light.u('R'), cv.width, cv.height); gl.uniform1f(light.u('T'), sim);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      stale = false;
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, cv.width, cv.height);
+    gl.useProgram(wall.pr);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, targets[cur].t); gl.uniform1i(wall.u('A'), 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, targets[cur ^ 1].t); gl.uniform1i(wall.u('G'), 1);
+    gl.uniform2f(wall.u('R'), cv.width, cv.height); gl.uniform1f(wall.u('T'), sim);
+    gl.uniform1f(wall.u('ST'), 1 - flow); gl.uniform1f(wall.u('RT'), (now / 1000) % 97); gl.uniform1f(wall.u('GW'), ghostW);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    requestAnimationFrame(frame);
+  }
+  addEventListener('resize', resize);
+  resize();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

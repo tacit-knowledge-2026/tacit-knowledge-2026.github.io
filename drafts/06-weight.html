@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0b0c">
+<title>무게 · Weight</title>
+<style>
+  /* 어두운 벽 · 위에서 내려온 모빌 하나와 벽에 진 그림자 */
+  :root {
+    --bg: #0c0b0b; --wall: #1d1b19; --ink: #efe8dd;
+    --serif: "Noto Serif KR", "Nanum Myeongjo", AppleMyungjo, Batang, serif;
+    color-scheme: dark;
+  }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); overscroll-behavior: none; }
+  body { color: var(--ink); -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent;
+         padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  canvas { position: fixed; left: 0; top: 0; display: block; touch-action: none; }
+  #word { position: fixed; z-index: 1; left: 0; right: 0; bottom: calc(5vh + env(safe-area-inset-bottom, 0px));
+          padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+          text-align: center; word-break: keep-all; pointer-events: none; font: 300 15px/1.6 var(--serif); letter-spacing: .45em; text-indent: .45em;
+          color: var(--ink); opacity: .42; transition: opacity 1.8s ease; }
+</style>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@300&display=swap">
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="word">옮기면 기울고, 칠하면 무게가 바뀐다</div>
+<script>
+/*  무게 — Weight
+
+    디자이너는 '시각적 무게'를 말한다. 밝고 진한 것은 무겁고, 어둡고 흐린 것은 가볍다. 크면 무겁다.
+    이 모빌에서는 그 보이는 무게가 곧 실제 무게다 — 어두운 벽 위에서 눈에 띄는 만큼 무겁다.
+    모양을 옮기면 팔이 기울고, 색을 바꾸면 무게가 바뀌어 다시 기운다. 아름다움을 고르면 균형이 흔들린다.
+    어디가 맞는지는 아무것도 알려 주지 않는다. 수평이 정답인 것도 아니다. 바라보다 멈추는 곳이 그 사람의 균형이다.
+
+    · 모양을 끌면 팔 위에서 자리를 옮긴다   · 철사를 끌면 매달린 고리 자리가 옮겨진다
+    · 모양을 누르면 다른 색으로 (색마다 무게가 다르다)   · 빈 벽을 두 번 누르면 새 모빌          */
+(() => {
+  const css = getComputedStyle(document.documentElement);
+  const tok = (n, f) => css.getPropertyValue(n).trim() || f;
+  const BG = tok('--bg', '#0c0b0b'), WALL = tok('--wall', '#1d1b19'), INK = tok('--ink', '#efe8dd');
+  const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+  const word = document.getElementById('word');
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const TAU = Math.PI * 2;
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+
+  /* ── 색의 무게: 벽과의 명도 차 + 채도 (OKLab) ── */
+  function oklab(hex) {
+    const n = parseInt(hex.slice(1), 16);
+    const c = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map(v => { v /= 255; return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; });
+    const l = Math.cbrt(.4122214708 * c[0] + .5363325363 * c[1] + .0514459929 * c[2]);
+    const m = Math.cbrt(.2119034982 * c[0] + .6806995451 * c[1] + .1073969566 * c[2]);
+    const s = Math.cbrt(.0883024619 * c[0] + .2817188376 * c[1] + .6299787005 * c[2]);
+    return [.2104542553 * l + .793617785 * m - .0040720468 * s, 1.9779984951 * l - 2.428592205 * m + .4505937099 * s, .0259040371 * l + .7827717662 * m - .808675766 * s];
+  }
+  const PALETTE = ['#ece5d8', '#df5639', '#e2b23e', '#3f63b4', '#78746d', '#2c2a27'];   // 백 · 주홍 · 황 · 청 · 회 · 흑
+  const WALL_L = oklab(WALL)[0];
+  const WEIGHT = PALETTE.map(h => { const [L, a, b] = oklab(h); return .35 + 1.5 * Math.abs(L - WALL_L) + 2 * Math.hypot(a, b); });
+
+  /* ── 모양: 몇 개의 굽이로 된 납작한 판 ── */
+  function makeForm() {
+    const a1 = rnd(0, .35), a2 = rnd(0, .32), a3 = rnd(0, .12), p1 = rnd(0, TAU), p2 = rnd(0, TAU), p3 = rnd(0, TAU), sx = rnd(.75, 1.25), pts = [];
+    for (let i = 0; i < 48; i++) {
+      const t = i / 48 * TAU, r = 1 + a1 * Math.cos(t + p1) + a2 * Math.cos(2 * t + p2) + a3 * Math.cos(3 * t + p3);
+      pts.push([Math.cos(t) * r * sx, Math.sin(t) * r / sx]);
+    }
+    let area = 0, top = 1e9, cx = 0;
+    for (let i = 0; i < pts.length; i++) { const [x0, y0] = pts[i], [x1, y1] = pts[(i + 1) % pts.length]; area += x0 * y1 - x1 * y0; if (y0 < top) { top = y0; cx = x0; } }
+    return { pts: pts.map(([x, y]) => [x - cx, y - top]), area: Math.abs(area) / 2 };   // 맨 위 끝이 실이 매이는 자리
+  }
+
+  /* ── 모빌: 팔 하나 = 철사 + 고리 + 양쪽 끝의 짐 (모양 또는 아래 팔) ── */
+  let W = 0, H = 0, DPR = 1, S = 1, root = null, rootX = 0, rootY = 0;
+  const G = 15, DAMP = .55;   // 길이는 맨 위 팔을 1로 둔 단위
+  const v = (a, u) => a.L * (.16 + .06 * (2 * u / a.L) ** 2);   // 고리 아래로 처진 철사의 높이
+  const massOf = l => l.kind === 'shape' ? l.shape.form.area * l.shape.size ** 2 * WEIGHT[l.shape.c] : armMass(l.arm);
+  const armMass = a => a.self + a.loads.reduce((s, l) => s + massOf(l), 0);
+  function build() {
+    const levels = 3 + (Math.random() < .55 ? 1 : 0), L0 = 1, arms = [], tall = clamp(H / W * .8, 1, 1.9);   // 세로 화면이면 실을 길게
+    let side = Math.random() < .5 ? 1 : -1;
+    for (let k = 0; k < levels; k++) { arms.push({ L: L0 * .78 ** k * rnd(.92, 1.08), hook: 0, theta: 0, omega: 0, loads: [], self: .004, air: rnd(0, 6), side }); side = -side; }
+    const shape = k => ({ kind: 'shape', hang: rnd(.07, .12) * tall, shape: { form: makeForm(), size: rnd(.075, .13) * .9 ** k, c: Math.floor(Math.random() * PALETTE.length), spin: rnd(0, TAU), ss: rnd(.08, .22) * (Math.random() < .5 ? -1 : 1), trail: [] } });
+    arms.forEach((a, k) => {
+      if (k < levels - 1) { const s = shape(k); s.u = -a.side * a.L / 2 * rnd(.82, 1); a.loads.push(s, { kind: 'arm', u: a.side * a.L / 2 * rnd(.85, 1), hang: rnd(.1, .15) * tall, arm: arms[k + 1] }); }
+      else { const s1 = shape(k), s2 = shape(k); s1.u = -a.L / 2 * rnd(.78, 1); s2.u = a.L / 2 * rnd(.78, 1); a.loads.push(s1, s2); }
+    });
+    for (let k = levels - 1; k >= 0; k--) {   // 고리는 균형점 근처에, 조금 어긋나게
+      const a = arms[k]; let m = 0, mu = 0; for (const l of a.loads) { const ml = massOf(l); m += ml; mu += ml * l.u; }
+      a.hook = clamp(mu / m + rnd(-.05, .05) * a.L, -a.L / 2 + .02, a.L / 2 - .02);
+    }
+    return arms[0];
+  }
+  function extent(a, x, y, box) {   // 균형 잡힌 자세에서의 대략적인 범위 (화면에 맞추기 위해)
+    for (const l of a.loads) {
+      const ax = x + l.u - a.hook, ay = y + v(a, l.u);
+      if (l.kind === 'arm') extent(l.arm, ax, ay + l.hang, box);
+      else { const s = l.shape.size * 1.3; box[0] = Math.min(box[0], ax - s); box[1] = Math.max(box[1], ax + s); box[3] = Math.max(box[3], ay + l.hang + s * 2); }
+      box[0] = Math.min(box[0], ax); box[1] = Math.max(box[1], ax);
+    }
+    return box;
+  }
+
+  /* ── 물리 ── */
+  let time = 0;
+  function step(a, px, py, dt) {
+    a.px = px; a.py = py;
+    const c = Math.cos(a.theta), s = Math.sin(a.theta);
+    let tau = 0, I = 1e-6;
+    for (let i = 0; i < 5; i++) {   // 철사 자체의 무게
+      const u = -a.L / 2 + a.L * i / 4, x = u - a.hook, y = v(a, u), m = a.self / 5;
+      tau += m * G * (x * c - y * s); I += m * (x * x + y * y);
+    }
+    for (const l of a.loads) {
+      const x = l.u - a.hook, y = v(a, l.u), m = massOf(l);
+      const X = x * c - y * s, Y = x * s + y * c;
+      tau += m * G * X; I += m * (x * x + y * y);
+      l.wx = px + X; l.wy = py + Y;
+    }
+    const air = calm ? 0 : .02 * Math.sin(time * .7 + a.air) + .012 * Math.sin(time * 1.9 + a.air * 2);   // 공기
+    a.omega += (tau / I - DAMP * a.omega + air) * dt;
+    a.theta = clamp(a.theta + a.omega * dt, -1.35, 1.35);
+    for (const l of a.loads) if (l.kind === 'arm') step(l.arm, l.wx, l.wy + l.hang, dt);
+  }
+
+  /* ── 그리기 ── */
+  const X = x => rootX + x * S, Y = y => rootY + y * S;
+  function wirePts(a) {
+    const c = Math.cos(a.theta), s = Math.sin(a.theta), out = [];
+    for (let i = 0; i <= 24; i++) { const u = -a.L / 2 + a.L * i / 24, x = u - a.hook, y = v(a, u); out.push([a.px + x * c - y * s, a.py + x * s + y * c]); }
+    return out;
+  }
+  function shapeGeom(l) {   // 모양의 화면 위 자리
+    const sh = l.shape, k = Math.cos(sh.spin);
+    return { x: X(l.wx), y: Y(l.wy + l.hang), k, size: sh.size * S };
+  }
+  function shade(hex, f) { const n = parseInt(hex.slice(1), 16), r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255; return `rgb(${r * f | 0},${g * f | 0},${b * f | 0})`; }
+  function drawArm(a, list) {
+    ctx.strokeStyle = 'rgba(226,219,207,.5)'; ctx.lineWidth = .8;   // 실
+    for (const l of a.loads) if (l.kind === 'arm') { ctx.beginPath(); ctx.moveTo(X(l.wx), Y(l.wy)); ctx.lineTo(X(l.arm.px), Y(l.arm.py)); ctx.stroke(); }
+    for (const l of a.loads) if (l.kind === 'shape') { const g = shapeGeom(l); ctx.beginPath(); ctx.moveTo(X(l.wx), Y(l.wy)); ctx.lineTo(g.x, g.y); ctx.stroke(); }
+    const wp = wirePts(a);   // 철사
+    ctx.strokeStyle = '#b8b1a5'; ctx.lineWidth = 1.7; ctx.lineCap = 'round';
+    ctx.beginPath(); wp.forEach(([x, y], i) => i ? ctx.lineTo(X(x), Y(y)) : ctx.moveTo(X(x), Y(y))); ctx.stroke();
+    ctx.fillStyle = '#d9d2c6'; ctx.beginPath(); ctx.arc(X(a.px), Y(a.py), 2, 0, TAU); ctx.fill();   // 고리
+    for (const l of a.loads) {
+      if (l.kind === 'arm') { drawArm(l.arm, list); continue; }
+      const sh = l.shape, g = shapeGeom(l), hex = PALETTE[sh.c];
+      list.push({ l, g });
+      if (Math.abs(g.k) < .06) {   // 옆에서 보면 한 줄
+        let top = 1e9, bot = -1e9; for (const [, y] of sh.form.pts) { top = Math.min(top, y); bot = Math.max(bot, y); }
+        ctx.strokeStyle = shade(hex, .8); ctx.lineWidth = 1.6; ctx.beginPath(); ctx.moveTo(g.x, g.y + top * g.size); ctx.lineTo(g.x, g.y + bot * g.size); ctx.stroke();
+        continue;
+      }
+      ctx.fillStyle = shade(hex, .72 + .28 * Math.abs(g.k));   // 돌아설수록 조금 어둡게
+      ctx.beginPath();
+      sh.form.pts.forEach(([x, y], i) => { const px = g.x + x * g.size * g.k, py = g.y + y * g.size; i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+      ctx.closePath(); ctx.fill();
+    }
+  }
+  function draw() {
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.fillStyle = BG; ctx.fillRect(0, 0, W, H);
+    const wall = ctx.createRadialGradient(W / 2, H * .18, 0, W / 2, H * .3, Math.max(W, H) * .8);   // 위에서 비추는 벽
+    wall.addColorStop(0, '#2a2724'); wall.addColorStop(.45, WALL); wall.addColorStop(1, BG);
+    ctx.fillStyle = wall; ctx.fillRect(0, 0, W, H);
+    // 흔들림의 자취
+    ctx.lineWidth = 1;
+    walkShapes(root, l => {
+      const tr = l.shape.trail; if (tr.length < 3) return;
+      for (let i = 1; i < tr.length; i++) { ctx.strokeStyle = `rgba(239,232,221,${.16 * i / tr.length})`; ctx.beginPath(); ctx.moveTo(tr[i - 1][0], tr[i - 1][1]); ctx.lineTo(tr[i][0], tr[i][1]); ctx.stroke(); }
+    });
+    // 천장에서 내려온 실
+    ctx.strokeStyle = 'rgba(226,219,207,.5)'; ctx.lineWidth = .8; ctx.beginPath(); ctx.moveTo(X(0), 0); ctx.lineTo(X(root.px), Y(root.py)); ctx.stroke();
+    ctx.shadowColor = 'rgba(0,0,0,.55)'; ctx.shadowBlur = 16 * DPR; ctx.shadowOffsetX = 18 * DPR; ctx.shadowOffsetY = 28 * DPR;   // 벽에 진 그림자
+    hits = []; drawArm(root, hits);
+    ctx.shadowColor = 'transparent';
+  }
+  function walkShapes(a, fn) { for (const l of a.loads) l.kind === 'arm' ? walkShapes(l.arm, fn) : fn(l); }
+  function walkArms(a, fn) { fn(a); for (const l of a.loads) if (l.kind === 'arm') walkArms(l.arm, fn); }
+
+  /* ── 입력 ── */
+  let hits = [], drag = null, lastEmptyTap = 0, moved = false, dragged = false, painted = false;
+  const local = (a, px, py) => { const dx = (px - X(a.px)) / S, dy = (py - Y(a.py)) / S; return dx * Math.cos(a.theta) + dy * Math.sin(a.theta); };
+  function ownerOf(target) { let found = null; walkArms(root, a => { for (const l of a.loads) if (l === target) found = a; }); return found; }
+  function pick(px, py) {
+    let best = null, bd = Infinity;
+    for (const h of hits) { const d = Math.hypot(px - h.g.x, py - (h.g.y + h.g.size * .9)); if (d < h.g.size * 1.25 && d < bd) { bd = d; best = { type: 'shape', l: h.l }; } }
+    if (best) return best;
+    walkArms(root, a => {
+      const wp = wirePts(a);
+      for (let i = 1; i < wp.length; i++) {
+        const x0 = X(wp[i - 1][0]), y0 = Y(wp[i - 1][1]), x1 = X(wp[i][0]), y1 = Y(wp[i][1]);
+        const t = clamp(((px - x0) * (x1 - x0) + (py - y0) * (y1 - y0)) / ((x1 - x0) ** 2 + (y1 - y0) ** 2 || 1), 0, 1);
+        const d = Math.hypot(px - (x0 + (x1 - x0) * t), py - (y0 + (y1 - y0) * t));
+        if (d < 10 && d < bd) { bd = d; best = { type: 'wire', a }; }
+      }
+    });
+    return best;
+  }
+  cv.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const px = e.clientX, py = e.clientY, p = pick(px, py);
+    moved = false;
+    if (!p) { const now = performance.now(); if (now - lastEmptyTap < 380) rebuild(); lastEmptyTap = now; return; }
+    cv.setPointerCapture(e.pointerId);
+    if (p.type === 'shape') { const a = ownerOf(p.l); drag = { type: 'shape', l: p.l, a, off: p.l.u - (local(a, px, py) + a.hook), x: px, y: py, t: performance.now() }; }
+    else drag = { type: 'wire', a: p.a, hook0: p.a.hook, x0: local(p.a, px, py), x: px, y: py, t: performance.now() };
+    cv.style.cursor = 'grabbing';
+  });
+  cv.addEventListener('pointermove', e => {
+    const px = e.clientX, py = e.clientY;
+    if (!drag) { if (e.pointerType === 'mouse') cv.style.cursor = pick(px, py) ? 'grab' : 'default'; return; }
+    if (Math.hypot(px - drag.x, py - drag.y) > 5) moved = true;
+    if (!moved) return;
+    const a = drag.a;
+    if (drag.type === 'shape') drag.l.u = clamp(local(a, px, py) + a.hook + drag.off, -a.L / 2, a.L / 2);   // 팔 위에서 자리 옮기기
+    else a.hook = clamp(drag.hook0 - (local(a, px, py) - drag.x0), -a.L / 2 + .02, a.L / 2 - .02);   // 철사가 고리 아래로 미끄러진다
+    dragged = true; hintCheck();
+  });
+  function up() {
+    if (drag && drag.type === 'shape' && !moved && performance.now() - drag.t < 350) { const sh = drag.l.shape; sh.c = (sh.c + 1) % PALETTE.length; painted = true; hintCheck(); }   // 칠하기
+    drag = null; cv.style.cursor = 'default';
+  }
+  cv.addEventListener('pointerup', up);
+  cv.addEventListener('pointercancel', up);
+  function hintCheck() { if (dragged && painted) word.style.opacity = 0; }
+  setTimeout(() => { word.style.opacity = 0; }, 30000);
+
+  /* ── 흐름 ── */
+  let fade = 1;
+  function rebuild() { fade = 0; root = build(); fit(); }
+  function fit() {   // 모빌 전체가 화면에 들어오도록 크기를 정한다
+    const box = extent(root, 0, 0, [0, 0, 0, 0]);
+    const span = Math.max(box[1] - box[0], .01), depth = Math.max(box[3], .01);
+    S = Math.min(W * .8 / span, H * .72 / (depth + .12));
+    rootX = W / 2 - (box[0] + box[1]) / 2 * S; rootY = H * .1;
+  }
+  let prev = performance.now();
+  function frame(now) {
+    const dt = Math.min(.05, (now - prev) / 1000); prev = now; time += dt;
+    for (let i = 0; i < 4; i++) step(root, 0, 0, dt / 4);
+    walkShapes(root, l => {
+      const sh = l.shape; sh.spin += sh.ss * dt * (calm ? .3 : 1);   // 모양은 천천히 돌아선다
+      const g = shapeGeom(l), tr = sh.trail; tr.push([g.x, g.y + g.size * .9]); if (tr.length > 70) tr.shift();
+    });
+    draw();
+    if (fade < 1) { fade = Math.min(1, fade + dt * 1.2); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = `rgba(12,11,11,${1 - fade})`; ctx.fillRect(0, 0, cv.width, cv.height); }
+    requestAnimationFrame(frame);
+  }
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = innerWidth; H = innerHeight;
+    cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR); cv.style.width = W + 'px'; cv.style.height = H + 'px';
+    if (root) fit();
+  }
+  addEventListener('resize', resize);
+  resize();
+  root = build(); fit();
+  for (let i = 0; i < 240; i++) step(root, 0, 0, 1 / 60);   // 처음 연 순간부터 매달려 있게
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

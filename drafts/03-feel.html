@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>:root{color-scheme:light}body{margin:0;font:14px/1.45 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",system-ui,sans-serif}img{max-width:100%}[hidden]{display:none!important}</style>
+</head>
+<body>
+<title>감 · Feel</title>
+<style>
+  /* 화면 전체가 가능성의 공간 · 가운데에 색면 하나, 멈추면 그 위로 지형 */
+  :root {
+    --bg: #0b0b0c; --ink: #efe8dd;
+    --serif: "Noto Serif KR", "Nanum Myeongjo", AppleMyungjo, Batang, serif;
+    color-scheme: dark;
+  }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); overscroll-behavior: none; }
+  body { color: var(--ink); -webkit-user-select: none; user-select: none; cursor: none; touch-action: none; -webkit-tap-highlight-color: transparent;
+         padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  canvas { position: fixed; left: 0; top: 0; display: block; }
+  #word { position: fixed; left: 0; right: 0; bottom: calc(9vh + env(safe-area-inset-bottom, 0px));
+          padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+          text-align: center; pointer-events: none; font: 300 15px/1 var(--serif); letter-spacing: .6em; text-indent: .6em;
+          color: var(--ink); opacity: .42; transition: opacity 1.8s ease; }
+  #word.quick { transition-duration: .4s; }
+</style>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@300&display=swap">
+
+<canvas id="c"></canvas>
+<div id="word">이거다 싶을 때</div>
+<script>
+/*  감 — Feel
+    움직이면 두 색의 관계가 바뀐다 (가로: 색의 짝, 세로: 비율). 이거다 싶을 때 누른다.
+    (터치: 끌어서 찾고, 이거다 싶을 때 손을 뗀다)
+    누를 때마다 바탕색도, 화면과 가능성의 대응도 몰래 바뀐다. 위치는 외울 수 없고, 매번 다시 느껴야 한다.
+    가만히 멈추면, 그동안의 판단들이 그린 지형이 드러난다 — 말로는 설명할 수 없지만 분명히 있는 것.  */
+(() => {
+  const css = getComputedStyle(document.documentElement);
+  const TAU = Math.PI * 2;
+  const BG = css.getPropertyValue('--bg').trim() || '#0b0b0c', INK = css.getPropertyValue('--ink').trim() || '#efe8dd';
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;   // 움직임을 줄인 설정이면 물결은 번지지 않고 사라지기만
+  const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+  const word = document.getElementById('word');
+  let W = 0, H = 0, DPR = 1, S = 0, PX = 0, PY = 0, light = null;
+
+  const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+  const frac = x => x - Math.floor(x);
+  const rgb = c => `rgb(${c[0]},${c[1]},${c[2]})`;
+
+  /* OKLCH → sRGB (색역을 벗어나면 채도를 낮춰 맞춘다) */
+  function oklch(L, C, h) {
+    const hr = h * Math.PI / 180;
+    for (let i = 0; ; i++, C *= .9) {
+      const a = C * Math.cos(hr), b = C * Math.sin(hr);
+      const l = (L + .3963377774 * a + .2158037573 * b) ** 3;
+      const m = (L - .1055613458 * a - .0638541728 * b) ** 3;
+      const s = (L - .0894841775 * a - 1.291485548 * b) ** 3;
+      const lin = [4.0767416621 * l - 3.3077115913 * m + .2309699292 * s,
+                  -1.2684380046 * l + 2.6097574011 * m - .3413193965 * s,
+                  -.0041960863 * l - .7034186147 * m + 1.707614701 * s];
+      if (i > 30 || lin.every(v => v > -1e-4 && v < 1.0001))
+        return lin.map(v => Math.round(255 * clamp(v <= .0031308 ? 12.92 * v : 1.055 * Math.max(v, 0) ** (1 / 2.4) - .055, 0, 1)));
+    }
+  }
+
+  /* ── 하나의 질문: 이 바탕색엔 어떤 짝이, 얼마만큼? ── */
+  const side = v => .1 + .82 * v;   // 안쪽 사각형의 변 비율
+  let q = newQuestion(Math.random() * 360);
+  let shown = { ...q };   // 화면에 보이는 값 (부드럽게 따라감)
+  function newQuestion(h) {
+    return { h, L: .42 + Math.random() * .16, C: .04 + Math.random() * .06,      // 바탕: 가라앉은 중간 톤
+             pL: .7 + Math.random() * .1, pC: .085 + Math.random() * .035,     // 짝: 밝고 맑은 톤
+             phi: Math.random(), flip: Math.random() < .5 ? 1 : 0 };
+  }
+  // 화면 위치 → 가능성 공간 (u: 색상 차이 0..1 순환, v: 비율 0..1)
+  const uvAt = (x, y, p = shown) => [frac(x + p.phi), p.flip * (1 - y) + (1 - p.flip) * y];
+
+  const marks = [];
+  let X = .5, Y = .5, reveal = 0, still = performance.now(), dirty = true, map = null, cursor = false, touching = false, down = null;
+  const ripples = [];
+
+  /* 거친 물감 결 */
+  const gc = document.createElement('canvas'); gc.width = gc.height = 160;
+  const gx = gc.getContext('2d'), gd = gx.createImageData(160, 160);
+  for (let i = 0; i < gd.data.length; i += 4) { const v = 128 + (Math.random() - .5) * 70; gd.data[i] = gd.data[i + 1] = gd.data[i + 2] = v; gd.data[i + 3] = 255; }
+  gx.putImageData(gd, 0, 0);
+  const grain = ctx.createPattern(gc, 'repeat');
+
+  function colorsAt(u, v, p = shown) {
+    return { bc: oklch(p.L, p.C, p.h), pc: oklch(p.pL, p.pC, p.h + 360 * u), sr: side(v) };
+  }
+  function panel(x, y, s, col, alpha, glow) {
+    const is = s * col.sr;
+    ctx.globalAlpha = alpha;
+    if (glow) { ctx.shadowColor = `rgba(${col.bc[0]},${col.bc[1]},${col.bc[2]},.32)`; ctx.shadowBlur = s * .2 * DPR; }
+    ctx.fillStyle = rgb(col.bc); ctx.fillRect(x, y, s, s);
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = rgb(col.pc); ctx.fillRect(x + (s - is) / 2, y + (s - is) * .62, is, is);
+  }
+
+  /* ── 지형: 판단들의 밀도를 등고선으로 ── */
+  const SU = .045, SV = .065, STEP = .42;
+  function buildMap() {
+    const cols = 110, rows = Math.max(24, Math.round(cols * H / W)), g = new Float32Array((cols + 1) * (rows + 1));
+    let max = 0;
+    for (let j = 0; j <= rows; j++) for (let i = 0; i <= cols; i++) {
+      const [u, v] = uvAt(i / cols, j / rows, q);
+      let s = 0;
+      for (const m of marks) {
+        let du = Math.abs(u - m.u); if (du > .5) du = 1 - du;
+        const dv = v - m.v;
+        if (du < .2 && dv * dv < .08) s += Math.exp(-du * du / (2 * SU * SU) - dv * dv / (2 * SV * SV));
+      }
+      g[j * (cols + 1) + i] = s; if (s > max) max = s;
+    }
+    const cw = W / cols, ch = H / rows, levels = [];
+    for (let lv = STEP; lv < max && levels.length < 40; lv += STEP) levels.push(lv);
+    map = levels.map((lv, li) => {
+      const path = new Path2D();
+      const seg = (a, b) => { path.moveTo(a[0], a[1]); path.lineTo(b[0], b[1]); };
+      for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+        const a = g[j * (cols + 1) + i], b = g[j * (cols + 1) + i + 1], c = g[(j + 1) * (cols + 1) + i + 1], d = g[(j + 1) * (cols + 1) + i];
+        const k = (a > lv) | (b > lv) << 1 | (c > lv) << 2 | (d > lv) << 3;
+        if (k === 0 || k === 15) continue;
+        const x = i * cw, y = j * ch;
+        const T = () => [x + cw * (lv - a) / (b - a), y], R = () => [x + cw, y + ch * (lv - b) / (c - b)];
+        const B = () => [x + cw * (lv - d) / (c - d), y + ch], L = () => [x, y + ch * (lv - a) / (d - a)];
+        switch (k) {
+          case 1: case 14: seg(L(), T()); break;
+          case 2: case 13: seg(T(), R()); break;
+          case 3: case 12: seg(L(), R()); break;
+          case 4: case 11: seg(R(), B()); break;
+          case 6: case 9: seg(T(), B()); break;
+          case 7: case 8: seg(L(), B()); break;
+          case 5: seg(L(), T()); seg(R(), B()); break;
+          case 10: seg(T(), R()); seg(B(), L()); break;
+        }
+      }
+      return { path, t: (li + 1) / levels.length };
+    });
+  }
+  function drawMap(R) {
+    ctx.strokeStyle = INK; ctx.lineWidth = 1;
+    if (map) for (const c of map) { ctx.globalAlpha = R * (.07 + .5 * c.t ** 1.4); ctx.stroke(c.path); }
+    for (const m of marks) {   // 그때그때 고른 작은 색 조합들
+      const x = frac(m.u - q.phi) * W, y = (q.flip ? 1 - m.v : m.v) * H;
+      panel(x - 7, y - 7, 14, m, R * .95, false);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function render(t) {
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.globalAlpha = 1; ctx.fillStyle = BG; ctx.fillRect(0, 0, W, H);
+    const [u, v] = uvAt(X, Y), dim = 1 - .72 * reveal;
+    panel(PX, PY, S, colorsAt(u, v), dim, true);
+    ctx.globalCompositeOperation = 'soft-light';   // 위에서 비치는 빛과 물감의 결
+    ctx.globalAlpha = dim; ctx.fillStyle = light; ctx.fillRect(PX, PY, S, S);
+    ctx.globalAlpha = .55 * dim; ctx.fillStyle = grain;
+    ctx.save(); ctx.translate(PX, PY); ctx.fillRect(0, 0, S, S); ctx.restore();
+    ctx.globalCompositeOperation = 'source-over';
+    if (reveal > .002) drawMap(reveal);
+    ctx.strokeStyle = INK; ctx.lineWidth = 1;
+    for (let i = ripples.length - 1; i >= 0; i--) {
+      const r = ripples[i], k = (t - r.t0) / 1100;
+      if (k >= 1) { ripples.splice(i, 1); continue; }
+      ctx.globalAlpha = .5 * (1 - k) ** 2;
+      ctx.beginPath(); ctx.arc(r.x, r.y, calm ? 16 : 6 + 64 * (1 - (1 - k) ** 3), 0, TAU); ctx.stroke();
+    }
+    if (cursor) {
+      ctx.globalAlpha = .75; ctx.beginPath(); ctx.arc(X * W, Y * H, 7, 0, TAU); ctx.stroke();
+      ctx.fillStyle = INK; ctx.beginPath(); ctx.arc(X * W, Y * H, 1.2, 0, TAU); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  let prevT = performance.now();
+  function frame(t) {
+    const dt = Math.min(.05, (t - prevT) / 1000); prevT = t;
+    const f = 1 - Math.exp(-dt * 3.2);
+    let busy = ripples.length > 0;
+    const dh = ((q.h - shown.h) % 360 + 540) % 360 - 180;
+    const dp = frac(q.phi - shown.phi + .5) - .5;
+    const keys = ['flip', 'L', 'C', 'pL', 'pC'];
+    if (Math.abs(dh) > .05 || Math.abs(dp) > 1e-4 || keys.some(k => Math.abs(q[k] - shown[k]) > 1e-3)) {
+      shown.h += dh * f; shown.phi = frac(shown.phi + dp * f);
+      for (const k of keys) shown[k] += (q[k] - shown[k]) * f;
+      busy = true;
+    } else Object.assign(shown, q);
+    const want = marks.length && !touching && t - still > 1600 ? 1 : 0;   // 멈추면, 보인다
+    if (Math.abs(want - reveal) > 1e-3) { reveal += (want - reveal) * (1 - Math.exp(-dt * (want ? 1.5 : 10))); busy = true; }
+    else reveal = want;
+    if (busy || dirty) { render(t); dirty = false; }
+    requestAnimationFrame(frame);
+  }
+
+  function mark() {
+    const [u, v] = uvAt(X, Y);
+    marks.push({ u, v, ...colorsAt(u, v) });
+    ripples.push({ x: X * W, y: Y * H, t0: performance.now() });
+    word.classList.add('quick'); word.style.opacity = 0;
+    q = newQuestion(shown.h + 70 + Math.random() * 220);   // 다음 질문 — 지도는 몰래 돌아간다
+    buildMap();
+    still = performance.now(); dirty = true;
+  }
+
+  /* ── 입력: 마우스는 움직여 찾고 클릭, 터치는 끌어서 찾고 손을 뗀다 ── */
+  const setPos = e => { X = clamp(e.clientX / W, 0, 1); Y = clamp(e.clientY / H, 0, 1); still = performance.now(); dirty = true; };
+  addEventListener('pointermove', e => {
+    if (e.pointerType === 'mouse') { cursor = true; setPos(e); }
+    else if (touching) setPos(e);
+  });
+  addEventListener('pointerdown', e => {
+    down = { x: e.clientX, y: e.clientY, t: performance.now(), mouse: e.pointerType === 'mouse' };
+    if (!down.mouse) { touching = true; cursor = false; setPos(e); }
+  });
+  addEventListener('pointerup', e => {
+    if (!down) return;
+    const d = Math.hypot(e.clientX - down.x, e.clientY - down.y), dur = performance.now() - down.t;
+    if (down.mouse) { if (e.button === 0 && d < 6) mark(); }
+    else { touching = false; if (dur > 320 || d > 12) mark(); }
+    down = null; still = performance.now(); dirty = true;
+  });
+  addEventListener('pointercancel', () => { touching = false; down = null; });
+
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = innerWidth; H = innerHeight;
+    cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+    cv.style.width = W + 'px'; cv.style.height = H + 'px';
+    S = Math.round(Math.min(W * .62, H * .56, 640));
+    PX = Math.round((W - S) / 2); PY = Math.round((H - S) / 2 - H * .03);
+    light = ctx.createLinearGradient(0, PY, 0, PY + S);
+    light.addColorStop(0, 'rgba(255,255,255,.16)'); light.addColorStop(.55, 'rgba(128,128,128,0)'); light.addColorStop(1, 'rgba(0,0,0,.22)');
+    if (marks.length) buildMap();
+    dirty = true;
+  }
+  addEventListener('resize', resize);
+  resize();
+  requestAnimationFrame(frame);
+})();
+</script>
+
+</body>
+</html>

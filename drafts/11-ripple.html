@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>파문 · Ripple</title>
+<style>
+  :root { --paper: #f2eee7; color-scheme: light; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--paper); overscroll-behavior: none; }
+  body { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent;
+         padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  canvas { position: fixed; left: 0; top: 0; display: block; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(() => {
+  const cv = document.getElementById('c');
+  const gl = cv.getContext('webgl', { antialias: false, alpha: false });
+  if (!gl) return;
+  const deriv = gl.getExtension('OES_standard_derivatives');
+  const MAX = 8;
+
+  const VS = 'attribute vec2 p; void main() { gl_Position = vec4(p, 0., 1.); }';
+  const FS = (deriv ? '#extension GL_OES_standard_derivatives : enable\n#define DERIV 1\n' : '') + `
+    precision highp float;
+    uniform vec2 R; uniform float DP, T, L, SP, FR; uniform vec4 S[${MAX}]; uniform float RM[${MAX}];
+    float h(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+    void main() {
+      vec2 p = vec2(gl_FragCoord.x, R.y * DP - gl_FragCoord.y) / DP;
+      float acc = 0.;
+      for (int i = 0; i < ${MAX}; i++) {
+        vec4 s = S[i];
+        if (s.w <= 0.) continue;
+        float age = T - s.z, d = length(p - s.xy);
+        float f = d / L - age * SP;                          // 점에서 원이 태어나 바깥으로 번진다
+      #ifdef DERIV
+        float aa = max(fwidth(f), 1e-4);
+      #else
+        float aa = 1. / (L * DP);
+      #endif
+        float b = smoothstep(.3 - aa, .3 + aa, abs(fract(f) - .5));
+        float front = min(age * FR, RM[i]);
+        b *= (1. - smoothstep(front - 1.2 / DP, front + .3 / DP, d)) * s.w;
+        acc = 1. - (1. - acc) * (1. - b);                    // 겹치는 곳에서 무늬가 생긴다
+      }
+      float g = h(floor(gl_FragCoord.xy)) - .5;
+      vec3 paper = vec3(.949, .933, .906) + .016 * g, ink = vec3(.902, .333, .161) * (1. - .045 * g);
+      gl_FragColor = vec4(mix(paper, ink, acc), 1.);
+    }`;
+  const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(s)); return s; };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
+  gl.bindAttribLocation(prog, 0, 'p'); gl.linkProgram(prog); gl.useProgram(prog);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  const U = n => gl.getUniformLocation(prog, n);
+  const uR = U('R'), uDP = U('DP'), uT = U('T'), uL = U('L'), uSP = U('SP'), uFR = U('FR'), uS = U('S'), uRM = U('RM');
+
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let W = 0, H = 0, DPR = 1, L = 18, T = 0;
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2); W = innerWidth; H = innerHeight;
+    cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR); cv.style.width = W + 'px'; cv.style.height = H + 'px';
+    gl.viewport(0, 0, cv.width, cv.height);
+    L = Math.max(9, Math.min(20, Math.min(W, H) / 42));
+  }
+  resize();
+
+  /* 한 번의 시도는 한 점. 점마다 동심원이 퍼지고, 그 사이에서 무늬가 생긴다 */
+  const size = () => Math.min(W, H) * (.3 + Math.random() * .2);
+  const src = [{ x: W * .44, y: H * .54, t0: -80, a: 1, ta: 1, rm: Math.min(W, H) * .38 }];
+  function tap(x, y) {
+    let near = null, best = Math.max(18, L * 1.1);
+    for (const s of src) { if (s.ta === 0) continue; const d = Math.hypot(s.x - x, s.y - y); if (d < best) { best = d; near = s; } }
+    if (near) { near.ta = 0; return; }                       // 같은 점을 다시 누르면 거둔다
+    src.push({ x, y, t0: T, a: 1, ta: 1, rm: size() });
+    const alive = src.filter(s => s.ta > 0);
+    if (alive.length > 6) alive[0].ta = 0;                   // 가장 오래된 점은 물러난다
+  }
+  const down = new Map();
+  addEventListener('pointerdown', e => down.set(e.pointerId, { x: e.clientX, y: e.clientY }));
+  addEventListener('pointerup', e => {
+    const d = down.get(e.pointerId); down.delete(e.pointerId);
+    if (d && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 12) tap(e.clientX, e.clientY);
+  });
+  addEventListener('pointercancel', e => down.delete(e.pointerId));
+
+  const buf = new Float32Array(MAX * 4), rmb = new Float32Array(MAX);
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(.05, (now - last) / 1000); last = now; T += dt;
+    for (const s of src) s.a += (s.ta - s.a) * (1 - Math.exp(-dt * 2.6));
+    for (let i = src.length - 1; i >= 0; i--) if (src[i].ta === 0 && src[i].a < .01) src.splice(i, 1);
+    while (src.length > MAX) src.splice(src.findIndex(s => s.ta === 0) >= 0 ? src.findIndex(s => s.ta === 0) : 0, 1);
+    buf.fill(0); rmb.fill(0);
+    src.forEach((s, i) => { buf[i * 4] = s.x; buf[i * 4 + 1] = s.y; buf[i * 4 + 2] = s.t0; buf[i * 4 + 3] = s.a; rmb[i] = s.rm; });
+    gl.uniform2f(uR, W, H); gl.uniform1f(uDP, DPR); gl.uniform1f(uT, T); gl.uniform1f(uL, L);
+    gl.uniform1f(uSP, calm ? 0 : .2); gl.uniform1f(uFR, calm ? 1e5 : 260); gl.uniform4fv(uS, buf); gl.uniform1fv(uRM, rmb);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    requestAnimationFrame(frame);
+  }
+  addEventListener('resize', resize);
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

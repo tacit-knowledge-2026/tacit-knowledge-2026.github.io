@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>:root{color-scheme:light}body{margin:0;font:14px/1.45 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",system-ui,sans-serif}img{max-width:100%}[hidden]{display:none!important}</style>
+</head>
+<body>
+<title>다시 · Again</title>
+<style>
+  /* 화면 전체가 캔버스 · 아래쪽에 한 줄의 말 */
+  :root {
+    --bg: #0b0b0c; --ink: #efe8dd; --shade: rgba(0, 0, 0, .5);
+    --serif: "Noto Serif KR", "Nanum Myeongjo", AppleMyungjo, Batang, serif;
+    color-scheme: dark;
+  }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); overscroll-behavior: none; }
+  body { color: var(--ink); -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+         padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  canvas { position: fixed; left: 0; top: 0; display: block; touch-action: none; cursor: none; }
+  #veil { position: fixed; inset: 0; pointer-events: none;
+          background: radial-gradient(ellipse at 50% 46%, transparent 52%, var(--shade) 100%); }
+  #word { position: fixed; left: 0; right: 0; bottom: calc(11vh + env(safe-area-inset-bottom, 0px));
+          padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+          text-align: center; pointer-events: none; font: 300 15px/1 var(--serif); letter-spacing: .6em; text-indent: .6em;
+          color: var(--ink); opacity: .42; transition: opacity 1.8s ease; }
+  #word.quick { transition-duration: .4s; }
+</style>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@300&display=swap">
+
+<canvas id="c"></canvas>
+<div id="veil"></div>
+<div id="word">한 획</div>
+<script>
+/*  다시 — Again
+    그은 획은 지워지지 않는다. 다음 시도를 시작하는 순간 가라앉아 바탕이 된다.
+    "다시"라는 말은 처음엔 매번, 점점 희미하게 — 어느새 스스로 다시 긋고 있다.
+    (s 키: 지금까지의 바탕을 이미지로 저장)                                   */
+(() => {
+  const css = getComputedStyle(document.documentElement);
+  const TAU = Math.PI * 2;
+  const BG = css.getPropertyValue('--bg').trim() || '#0b0b0c', INK = css.getPropertyValue('--ink').trim() || '#efe8dd';
+  const SINK_MS = 1700, SED_A = 0.075, GLOW = 9;
+  const COOL = [176, 195, 232], WARM = [246, 232, 212];   // 손이 풀릴수록 차가운 빛 → 따뜻한 빛
+
+  const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+  const sed = document.createElement('canvas'), sctx = sed.getContext('2d');   // 가라앉은 시도들
+  const word = document.getElementById('word');
+
+  let W = 0, H = 0, DPR = 1, MAXW = 8;
+  let live = null, last = null, count = 0;
+  const sinking = [], baked = [];
+  const ptr = { x: 0, y: 0, mouse: false, seen: false };
+
+  const tone = k => { const t = Math.min(1, k / 45), e = t * t * (3 - 2 * t); return COOL.map((c, i) => Math.round(c + (WARM[i] - c) * e)); };
+
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = innerWidth; H = innerHeight;
+    MAXW = Math.max(5, Math.min(11, Math.min(W, H) * .0115));
+    for (const c of [cv, sed]) { c.width = Math.round(W * DPR); c.height = Math.round(H * DPR); }
+    cv.style.width = W + 'px'; cv.style.height = H + 'px';
+    sctx.setTransform(1, 0, 0, 1, 0, 0);
+    sctx.globalCompositeOperation = 'source-over'; sctx.globalAlpha = 1;
+    sctx.fillStyle = BG; sctx.fillRect(0, 0, sed.width, sed.height);
+    for (const s of baked) bake(s, true);
+  }
+
+  /* 입력 점들을 Catmull-Rom 곡선으로 잇고 약 1px 간격으로 샘플링 */
+  function samples(p) {
+    const n = p.length;
+    if (n === 1) return [p[0]];
+    const out = [];
+    for (let i = 0; i < n - 1; i++) {
+      const a = p[Math.max(0, i - 1)], b = p[i], c = p[i + 1], d = p[Math.min(n - 1, i + 2)];
+      const steps = Math.max(1, Math.ceil(Math.hypot(c.x - b.x, c.y - b.y)));
+      for (let k = 0; k < steps; k++) {
+        const t = k / steps, t2 = t * t, t3 = t2 * t;
+        out.push({
+          x: .5 * (2 * b.x + (c.x - a.x) * t + (2 * a.x - 5 * b.x + 4 * c.x - d.x) * t2 + (3 * b.x - a.x - 3 * c.x + d.x) * t3),
+          y: .5 * (2 * b.y + (c.y - a.y) * t + (2 * a.y - 5 * b.y + 4 * c.y - d.y) * t2 + (3 * b.y - a.y - 3 * c.y + d.y) * t3),
+          w: b.w + (c.w - b.w) * t
+        });
+      }
+    }
+    out.push(p[n - 1]);
+    return out;
+  }
+
+  /* 붓 자국: 작은 원을 촘촘히 찍은 하나의 패스. 시작은 빠르게, 끝은 길게 가늘어진다 */
+  function trace(c, p, finished, ox, oy) {
+    const s = samples(p), n = s.length, cum = new Float32Array(n);
+    let total = 0;
+    for (let i = 1; i < n; i++) cum[i] = total += Math.hypot(s[i].x - s[i - 1].x, s[i].y - s[i - 1].y);
+    const head = 14, tail = finished ? 34 : 3;
+    c.beginPath();
+    for (let i = 0; i < n; i++) {
+      const f = Math.sin(Math.min(1, cum[i] / head) * Math.PI / 2) * Math.sin(Math.min(1, (total - cum[i]) / tail) * Math.PI / 2);
+      const r = n === 1 ? s[i].w * .4 : Math.max(.45, s[i].w * (.12 + .88 * f) * .5);
+      c.moveTo(s[i].x + ox + r, s[i].y + oy);
+      c.arc(s[i].x + ox, s[i].y + oy, r, 0, TAU);
+    }
+  }
+
+  function sprite(s) {   // 끝난 획을 한 장의 이미지로 (빛 번짐 포함)
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const q of s.pts) { x0 = Math.min(x0, q.x); y0 = Math.min(y0, q.y); x1 = Math.max(x1, q.x); y1 = Math.max(y1, q.y); }
+    const pad = MAXW + GLOW * 3 + 6;
+    x0 -= pad; y0 -= pad; x1 += pad; y1 += pad;
+    const c = document.createElement('canvas');
+    c.width = Math.ceil((x1 - x0) * DPR); c.height = Math.ceil((y1 - y0) * DPR);
+    const g = c.getContext('2d'), [r, gr, b] = s.rgb;
+    g.setTransform(DPR, 0, 0, DPR, 0, 0);
+    g.fillStyle = `rgb(${r},${gr},${b})`;
+    g.shadowColor = `rgba(${r},${gr},${b},.55)`; g.shadowBlur = GLOW * DPR;
+    trace(g, s.pts, true, -x0, -y0); g.fill();
+    s.sp = { c, x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  }
+  function paint(c, s, a) { const p = s.sp; c.globalAlpha = a; c.drawImage(p.c, W / 2 + p.x, H / 2 + p.y, p.w, p.h); }
+  function bake(s, rebuild) {   // 바탕에 영구히 스며들게
+    if (!s.sp) sprite(s);
+    sctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    sctx.globalCompositeOperation = 'screen';
+    paint(sctx, s, SED_A);
+    sctx.globalCompositeOperation = 'source-over'; sctx.globalAlpha = 1;
+    s.sp = null;
+    if (!rebuild) baked.push(s);
+  }
+
+  /* ── 입력 ── */
+  function add(s, e) {
+    const x = e.clientX - W / 2, y = e.clientY - H / 2, t = e.timeStamp;
+    const p = s.pts, q = p[p.length - 1];
+    if (q) {
+      const d = Math.hypot(x - q.x, y - q.y);
+      if (d < 1.5) return;
+      const v = d / Math.max(1, t - q.t);   // 느리면 굵게, 빠르면 가늘게
+      const target = s.pen && e.pressure > 0
+        ? MAXW * (.12 + .95 * e.pressure)
+        : MAXW * Math.max(.16, Math.min(1, 1.12 - v * .48));
+      s.w += (target - s.w) * .2;
+    }
+    p.push({ x, y, t, w: s.w });
+  }
+  cv.addEventListener('pointerdown', e => {
+    if (live || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    cv.setPointerCapture(e.pointerId);
+    hush();
+    if (last) { sinking.push({ s: last, t0: performance.now() }); last = null; }   // 이전 시도는 가라앉는다
+    live = { id: e.pointerId, pts: [], k: count, rgb: tone(count), w: MAXW * .5, pen: e.pointerType === 'pen' };
+    add(live, e);
+  });
+  cv.addEventListener('pointermove', e => {
+    ptr.x = e.clientX; ptr.y = e.clientY; ptr.mouse = e.pointerType === 'mouse'; ptr.seen = true;
+    if (!live || e.pointerId !== live.id) return;
+    const list = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+    if (list.length) for (const ev of list) add(live, ev); else add(live, e);
+  });
+  const end = (e, keep) => {
+    if (!live || e.pointerId !== live.id) return;
+    if (keep) add(live, e);
+    const s = live; live = null;
+    count++; sprite(s); last = s; again();
+  };
+  cv.addEventListener('pointerup', e => end(e, true));
+  cv.addEventListener('pointercancel', e => end(e, false));
+  cv.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') ptr.seen = false; });
+
+  /* ── 말: 처음엔 자주, 점점 희미하게, 결국 사라진다 ── */
+  let wt = 0;
+  function say(text, op) { word.classList.remove('quick'); word.textContent = text; word.style.opacity = op; }
+  function hush() { clearTimeout(wt); word.classList.add('quick'); word.style.opacity = 0; }
+  function again() {
+    const op = .5 * Math.pow(Math.max(0, 1 - (count - 1) / 32), 1.5);
+    if (op < .025) return;
+    clearTimeout(wt);
+    wt = setTimeout(() => {
+      say('다시', op);
+      wt = setTimeout(() => { word.classList.remove('quick'); word.style.opacity = 0; }, 2600);
+    }, 650);
+  }
+
+  /* ── 그리기 ── */
+  function frame(now) {
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+    ctx.drawImage(sed, 0, 0, W, H);
+    ctx.globalCompositeOperation = 'screen';
+    for (let i = sinking.length - 1; i >= 0; i--) {
+      const it = sinking[i], u = Math.min(1, (now - it.t0) / SINK_MS);
+      paint(ctx, it.s, 1 + (SED_A - 1) * (1 - Math.pow(1 - u, 3)));
+      if (u >= 1) { bake(it.s); sinking.splice(i, 1); }
+    }
+    if (last) paint(ctx, last, 1);
+    if (live) {
+      const [r, g, b] = live.rgb;
+      ctx.globalAlpha = 1; ctx.fillStyle = `rgb(${r},${g},${b})`;
+      ctx.shadowColor = `rgba(${r},${g},${b},.55)`; ctx.shadowBlur = GLOW * DPR;
+      trace(ctx, live.pts, false, W / 2, H / 2); ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+    ctx.globalCompositeOperation = 'source-over';
+    if (ptr.mouse && ptr.seen && !live) {   // 붓끝
+      ctx.globalAlpha = .7; ctx.fillStyle = INK;
+      ctx.beginPath(); ctx.arc(ptr.x, ptr.y, 2, 0, TAU); ctx.fill();
+    }
+    requestAnimationFrame(frame);
+  }
+
+  /* s 키: 지금까지의 바탕을 PNG로. 보는 사람이 저장을 한 번 확인한다 */
+  let downloads = null;
+  const dl = window.claude && window.claude.use ? window.claude.use('downloads') : null;
+  if (dl) dl.then(d => { downloads = d; }, () => {});
+  addEventListener('keydown', e => {
+    if (e.key !== 's' && e.key !== 'S') return;
+    const c = document.createElement('canvas'); c.width = sed.width; c.height = sed.height;
+    const g = c.getContext('2d'); g.drawImage(sed, 0, 0);
+    if (last) { g.setTransform(DPR, 0, 0, DPR, 0, 0); g.globalCompositeOperation = 'screen'; paint(g, last, 1); }
+    const name = `다시-${count}.png`;
+    c.toBlob(blob => {
+      if (!blob) return;
+      if (downloads) { downloads.save({ filename: name, data: blob }).catch(() => {}); return; }
+      const a = document.createElement('a'); a.download = name; a.href = URL.createObjectURL(blob); a.click();   // 파일로 직접 열었을 때
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    }, 'image/png');
+  });
+
+  addEventListener('resize', resize);
+  resize();
+  requestAnimationFrame(frame);
+})();
+</script>
+
+</body>
+</html>

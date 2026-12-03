@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0b0c">
+<title>뜨다 · Marbling</title>
+<style>
+  /* 위: 말리는 줄에 걸린 지난 무늬들 · 가운데: 검은 물 · 아래: 먹물 그릇과 종이 한 장 */
+  :root {
+    --bg: #0b0b0c; --ink: #efe8dd;
+    --serif: "Noto Serif KR", "Nanum Myeongjo", AppleMyungjo, Batang, serif;
+    color-scheme: dark;
+  }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); overscroll-behavior: none; }
+  body { color: var(--ink); -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent;
+         padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  canvas { position: fixed; left: 0; top: 0; display: block; touch-action: none; }
+  #word { position: fixed; z-index: 1; left: 0; right: 0; bottom: calc(1.4vh + env(safe-area-inset-bottom, 0px));
+          padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+          text-align: center; word-break: keep-all; pointer-events: none; font: 300 15px/1.6 var(--serif); letter-spacing: .5em; text-indent: .5em;
+          color: var(--ink); opacity: .42; transition: opacity 1.4s ease; }
+  #word.quick { transition-duration: .4s; }
+</style>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@300&display=swap">
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="word">물 위에 한 방울</div>
+<script>
+/*  뜨다 — Marbling (수미나가시 · 에브루처럼 물 위에 무늬를 띄우고 종이로 떠낸다)
+
+    물 위의 먹은 마음대로 되지 않는다. 떨어뜨린 자리는 밀려나고, 끈 자리는 흐른다.
+    같은 무늬는 두 번 나오지 않는다. 할 수 있는 것은 지금이 그때인지 판단하는 일 — 종이를 덮어 뜬다.
+    잘 된 것도, 탁해진 것도 모두 줄에 걸린다. 걸린 무늬들이 쌓일수록 손은 물을 조금씩 알아 간다.
+
+    · 누르면 한 방울 (오래 누를수록 크게)   · 끌면 물이 흐른다
+    · 아래 그릇을 누르면 다른 먹 (맨 끝은 맑은 물 — 무늬를 밀어내는 방울)
+    · 종이를 물 위로 끌어다 놓으면 뜬다      · 줄에 걸린 무늬를 누르면 크게 본다          */
+(() => {
+  const css = getComputedStyle(document.documentElement);
+  const BG = css.getPropertyValue('--bg').trim() || '#0b0b0c', INK = css.getPropertyValue('--ink').trim() || '#efe8dd';
+  const WATER = '#0d1318';
+  const INKS = [
+    { name: '호분', col: '#e9e2d3' }, { name: '황토', col: '#c99a4e' }, { name: '쪽', col: '#5f82b8' },
+    { name: '연지', col: '#b8495d' }, { name: '맑은 물', col: WATER, clear: true },
+  ];
+  const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+  const word = document.getElementById('word');
+  const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+  const ease = u => u < .5 ? 2 * u * u : 1 - (-2 * u + 2) ** 2 / 2;
+  const lerp = (a, b, u) => a + (b - a) * u;
+
+  let W = 0, H = 0, DPR = 1;
+  const PORTRAIT = innerWidth < innerHeight * .9;           // 물판의 방향은 처음 연 화면에 맞춘다
+  const UW = PORTRAIT ? 707 : 1000, UH = PORTRAIT ? 1000 : 707;   // 물판 단위 (종이 비율 1:√2)
+  const LAMBDA = 13, MAX_EDGE = 3.5, GROW = 9000, RMAX2 = 260 * 260;
+  let tray = { x: 0, y: 0, w: 1, h: 1, s: 1 }, top = 0, bottomY = 0;
+
+  /* ── 물 위의 먹: 방울 하나 = 닫힌 다각형 ── */
+  let drops = [], inkIdx = 0, dirty = true;
+  function circle(cx, cy, r) {
+    const n = Math.max(24, Math.ceil(2 * Math.PI * r / MAX_EDGE)), p = [];
+    for (let i = 0; i < n; i++) { const a = i / n * Math.PI * 2; p.push(cx + Math.cos(a) * r, cy + Math.sin(a) * r); }
+    return p;
+  }
+  function spread(cx, cy, dr2) {   // 새 방울이 퍼지며 이미 있던 먹을 밀어낸다 (넓이를 지키는 변환)
+    for (const d of drops) {
+      const p = d.p;
+      for (let i = 0; i < p.length; i += 2) {
+        const dx = p[i] - cx, dy = p[i + 1] - cy, q = dx * dx + dy * dy;
+        if (q < 1e-9) continue;
+        const f = Math.sqrt(1 + dr2 / q);
+        p[i] = cx + dx * f; p[i + 1] = cy + dy * f;
+      }
+    }
+    dirty = true;
+  }
+  function stroke(ax, ay, bx, by) {   // 끌린 자리 가까이의 먹이 함께 흐른다 (가까울수록 많이)
+    const L = Math.hypot(bx - ax, by - ay); if (L < .01) return;
+    const steps = Math.ceil(L / (LAMBDA * .5)), mx = (bx - ax) / L, my = (by - ay) / L, sl = L / steps, far = LAMBDA * 7;
+    for (let s = 0; s < steps; s++) {
+      const sx = ax + mx * sl * s, sy = ay + my * sl * s;
+      for (const d of drops) {
+        const p = d.p;
+        for (let i = 0; i < p.length; i += 2) {
+          const rx = p[i] - sx, ry = p[i + 1] - sy, tp = rx * mx + ry * my;
+          if (tp < -far || tp > sl + far) continue;
+          const dp = Math.abs(rx * my - ry * mx); if (dp > far) continue;
+          const e = tp < 0 ? -tp : tp > sl ? tp - sl : 0, u = sl * Math.exp(-Math.hypot(dp, e) / LAMBDA);
+          p[i] += mx * u; p[i + 1] += my * u;
+        }
+      }
+    }
+    dirty = true;
+  }
+  function refine() {   // 늘어난 가장자리에 점을 보태고, 뭉친 점은 덜어 매끈함을 지킨다
+    let total = 0; for (const d of drops) total += d.p.length / 2;
+    const maxE = MAX_EDGE * Math.max(1, total / 200000), minE = .35;
+    drops = drops.filter(d => {
+      const p = d.p, n = p.length / 2, out = [];
+      let lx = p[2 * n - 2], ly = p[2 * n - 1], x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+      for (let i = 0; i < n; i++) {
+        const x = p[2 * i], y = p[2 * i + 1], dx = x - lx, dy = y - ly, L = Math.hypot(dx, dy);
+        if (L < minE && out.length) continue;
+        if (L > maxE) { const k = Math.ceil(L / maxE); for (let m = 1; m < k; m++) out.push(lx + dx * m / k, ly + dy * m / k); }
+        out.push(x, y); lx = x; ly = y;
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      }
+      d.p = out;
+      return out.length >= 6 && x1 > -60 && x0 < UW + 60 && y1 > -60 && y0 < UH + 60;   // 판 밖으로 다 밀려난 것은 버린다
+    });
+  }
+
+  /* ── 그림 도구들 ── */
+  const inkLayer = document.createElement('canvas'), ik = inkLayer.getContext('2d');
+  function paintInks(c, sc) {   // sc: 단위 → 픽셀
+    c.setTransform(sc, 0, 0, sc, 0, 0);
+    c.clearRect(0, 0, UW, UH);
+    for (const d of drops) {
+      c.globalCompositeOperation = d.clear ? 'destination-out' : 'source-over';   // 맑은 물은 먹을 지운다
+      c.fillStyle = d.col; c.beginPath();
+      const p = d.p; c.moveTo(p[0], p[1]);
+      for (let i = 2; i < p.length; i += 2) c.lineTo(p[i], p[i + 1]);
+      c.closePath(); c.fill();
+    }
+    c.globalCompositeOperation = 'source-over';
+  }
+  const PW = PORTRAIT ? 424 : 600, PH = PORTRAIT ? 600 : 424;   // 종이
+  const paperTex = document.createElement('canvas'); paperTex.width = PW; paperTex.height = PH;
+  { const g = paperTex.getContext('2d'); g.fillStyle = '#211c17'; g.fillRect(0, 0, PW, PH);
+    const id = g.getImageData(0, 0, PW, PH);
+    for (let i = 0; i < id.data.length; i += 4) { const n = (Math.random() - .5) * 10; id.data[i] += n; id.data[i + 1] += n; id.data[i + 2] += n; }
+    g.putImageData(id, 0, 0);
+    for (let i = 0; i < 900; i++) {   // 닥 섬유
+      g.strokeStyle = `rgba(230,215,190,${.025 + Math.random() * .05})`; g.lineWidth = .4 + Math.random() * .6;
+      const x = Math.random() * PW, y = Math.random() * PH, a = Math.random() * Math.PI, l = 6 + Math.random() * 26;
+      g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + Math.cos(a + .6) * l * .5, y + Math.sin(a + .6) * l * .5, x + Math.cos(a) * l, y + Math.sin(a) * l); g.stroke();
+    } }
+  function makePrint() {   // 종이에 옮겨진 무늬
+    const c = document.createElement('canvas'); c.width = PW; c.height = PH;
+    const g = c.getContext('2d'); g.drawImage(paperTex, 0, 0);
+    const lay = document.createElement('canvas'); lay.width = PW; lay.height = PH;
+    paintInks(lay.getContext('2d'), PW / UW);
+    g.globalAlpha = .93; g.drawImage(lay, 0, 0); g.globalAlpha = 1;
+    g.globalCompositeOperation = 'overlay'; g.globalAlpha = .5; g.drawImage(paperTex, 0, 0);   // 종이결이 먹 위로 비친다
+    g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1;
+    return c;
+  }
+
+  /* ── 배치 ── */
+  let pots = [], paperRest = { x: 0, y: 0, w: 0, h: 0, rot: -.07 }, line = { x0: 0, x1: 0, y: 0, sag: 0 }, thumbH = 40;
+  function layout() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = innerWidth; H = innerHeight;
+    cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR); cv.style.width = W + 'px'; cv.style.height = H + 'px';
+    const land = W >= H * .9;
+    top = H * (land ? .2 : .15);
+    const bottom = H * (land ? .19 : .21), availW = W * (land ? .8 : .9), availH = H - top - bottom, ar = UW / UH;
+    let tw = availW, th = tw / ar; if (th > availH) { th = availH; tw = th * ar; }
+    tray = { x: (W - tw) / 2, y: top + (availH - th) / 2, w: tw, h: th, s: tw / UW };
+    bottomY = tray.y + th;
+    inkLayer.width = Math.round(tw * DPR); inkLayer.height = Math.round(th * DPR); dirty = true;
+    line = { x0: W * .04, x1: W * .96, y: top * .2, sag: top * .07 };
+    thumbH = top * .5;
+    const band = H - bottomY - 30, midY = bottomY + band / 2 + 4;   // 물판 아래: 왼쪽에 그릇, 오른쪽에 종이 (맨 아래 한 줄은 말의 자리)
+    const ph = clamp(band * .7, 36, 130);
+    paperRest = { w: ph * PW / PH, h: ph, rot: -.07 };
+    paperRest.x = tray.x + tw - paperRest.w - 6; paperRest.y = midY - ph / 2;
+    let pr = clamp(band * .2, 9, 19), gap = pr * 2.9;
+    const room = paperRest.x - 18 - (tray.x + 4);
+    if (gap * (INKS.length - 1) + 2 * pr > room) { gap = room / (INKS.length - 1 + .8); pr = Math.min(pr, gap / 2.5); }
+    pots = INKS.map((ink, i) => ({ x: tray.x + 4 + pr + i * gap, y: midY, r: pr, ink }));
+  }
+
+  /* ── 상태 ── */
+  const prints = [];          // { img, phase }
+  let press = null, paperDrag = null, anim = null, view = null, ops = 0, strokes = 0, hover = null;
+  let ptr = { x: -99, y: -99, mouse: false };
+  const toU = (x, y) => [(x - tray.x) / tray.s, (y - tray.y) / tray.s];
+  const inTray = (x, y) => x >= tray.x && x <= tray.x + tray.w && y >= tray.y && y <= tray.y + tray.h;
+  const onPaper = (x, y) => !anim && x >= paperRest.x - 6 && x <= paperRest.x + paperRest.w + 6 && y >= paperRest.y - 6 && y <= paperRest.y + paperRest.h + 6;
+  const potAt = (x, y) => pots.find(p => Math.hypot(x - p.x, y - p.y) < p.r + 7);
+
+  /* 말: 한 번씩만 */
+  let hint = 'drop';
+  function setHint(h) {
+    if (hint === h) return; hint = h;
+    const text = { drag: '끌면, 흐른다', paper: '종이를 덮어 뜨기' }[h];
+    if (text) { word.classList.remove('quick'); word.textContent = text; word.style.opacity = .42; }
+    else { word.classList.add('quick'); word.style.opacity = 0; }
+  }
+
+  /* 줄에 걸린 무늬의 자리 */
+  function slots() {
+    const tw = thumbH * PW / PH, gap = Math.max(10, tw * .18), cap = Math.max(1, Math.floor((line.x1 - line.x0 - gap) / (tw + gap)));
+    const first = Math.max(0, prints.length - cap);
+    return { tw, gap, cap, first };
+  }
+  function slotRect(i) {
+    const { tw, gap, first } = slots(), k = i - first;
+    const x = line.x0 + gap + k * (tw + gap), cx = x + tw / 2, u = (cx - line.x0) / (line.x1 - line.x0);
+    const y = line.y + line.sag * 4 * u * (1 - u);
+    return { x, y: y + 4, w: tw, h: thumbH, cx, cy: y };
+  }
+
+  /* ── 입력 ── */
+  cv.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const x = e.clientX, y = e.clientY;
+    ptr = { x, y, mouse: e.pointerType === 'mouse' };
+    if (view !== null) { view = null; return; }
+    if (anim) return;
+    const pot = potAt(x, y);
+    if (pot) { inkIdx = INKS.indexOf(pot.ink); return; }
+    for (let i = prints.length - 1; i >= 0; i--) { if (prints[i].flying) continue; const r = slotRect(i); if (r.x >= line.x0 && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) { view = i; return; } }
+    cv.setPointerCapture(e.pointerId);
+    if (onPaper(x, y)) { paperDrag = { dx: x - paperRest.x, dy: y - paperRest.y, x, y }; return; }
+    if (inTray(x, y)) press = { x, y, lx: x, ly: y, t: performance.now(), mode: 'pending', ink: INKS[inkIdx] };
+  });
+  cv.addEventListener('pointermove', e => {
+    const x = e.clientX, y = e.clientY;
+    ptr = { x, y, mouse: e.pointerType === 'mouse' };
+    if (paperDrag) { paperDrag.x = x; paperDrag.y = y; return; }
+    if (!press) return;
+    if (press.mode === 'pending' && Math.hypot(x - press.x, y - press.y) > 6) press.mode = 'stroke';
+    if (press.mode === 'stroke') {
+      const [ax, ay] = toU(press.lx, press.ly), [bx, by] = toU(x, y);
+      stroke(ax, ay, bx, by); press.lx = x; press.ly = y;
+    }
+  });
+  function release(e) {
+    if (paperDrag) {
+      const cx = paperDrag.x - paperDrag.dx + paperRest.w / 2, cy = paperDrag.y - paperDrag.dy + paperRest.h / 2;
+      if (inTray(cx, cy) && drops.some(d => !d.clear)) {
+        anim = { t: 0, from: { x: paperDrag.x - paperDrag.dx, y: paperDrag.y - paperDrag.dy, w: paperRest.w, h: paperRest.h, rot: paperRest.rot }, img: null };
+      }
+      paperDrag = null; return;
+    }
+    if (!press) return;
+    if (press.mode === 'pending') { const [ux, uy] = toU(press.x, press.y); startDrop(ux, uy, press.ink, 40); }
+    else if (press.mode === 'stroke') { strokes++; ops++; }
+    press = null;
+  }
+  cv.addEventListener('pointerup', release);
+  cv.addEventListener('pointercancel', release);
+
+  let growing = [], ripples = [];   // 퍼지는 중인 방울들, 물결
+  function startDrop(ux, uy, ink, rFinal, held) {
+    spread(ux, uy, 9);
+    drops.push({ col: ink.col, clear: !!ink.clear, p: circle(ux, uy, 3) });
+    const g = { x: ux, y: uy, done: 9, target: rFinal * rFinal, held: !!held };
+    ripples.push({ x: ux, y: uy, t: 0 });
+    if (!held) growing.push(g);
+    ops++;
+    return g;
+  }
+
+  /* ── 그리기 ── */
+  function roundRect(c, x, y, w, h, r) { c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath(); }
+  function drawPaper(c, r, img, shadow) {
+    c.save(); c.translate(r.x + r.w / 2, r.y + r.h / 2); c.rotate(r.rot || 0);
+    if (shadow) { c.shadowColor = 'rgba(0,0,0,.6)'; c.shadowBlur = shadow * DPR; c.shadowOffsetY = shadow * .4 * DPR; }
+    c.drawImage(img || paperTex, -r.w / 2, -r.h / 2, r.w, r.h);
+    c.shadowColor = 'transparent';
+    c.strokeStyle = 'rgba(239,232,221,.22)'; c.lineWidth = 1; c.strokeRect(-r.w / 2 + .5, -r.h / 2 + .5, r.w - 1, r.h - 1);
+    c.restore();
+  }
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(.05, (now - last) / 1000); last = now;
+
+    // 누르고 있으면 방울이 커진다
+    if (press && press.mode === 'pending' && now - press.t > 110) {
+      const [ux, uy] = toU(press.x, press.y); press.mode = 'drop'; press.g = startDrop(ux, uy, press.ink, 10, true);
+    }
+    if (press && press.mode === 'drop') { const g = press.g, add = Math.min(GROW * dt, RMAX2 - g.done); if (add > 0) { spread(g.x, g.y, add); g.done += add; } }
+    for (let i = growing.length - 1; i >= 0; i--) {   // 짧게 누른 방울은 잠깐 동안 퍼진다
+      const g = growing[i], add = Math.min(g.target * dt / .28, g.target - g.done);
+      if (add > 0) { spread(g.x, g.y, add); g.done += add; } else growing.splice(i, 1);
+    }
+    if (dirty) { refine(); paintInks(ik, tray.s * DPR); dirty = false; }
+
+    // 말
+    if (hint === 'drop' && ops > 0) setHint('drag');
+    else if (hint === 'drag' && strokes > 0) setHint(ops >= 5 ? 'paper' : 'none');
+    else if (hint === 'none' && ops >= 6 && !prints.length) setHint('paper');
+    else if (hint === 'paper' && prints.length) setHint('done');
+
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.fillStyle = BG; ctx.fillRect(0, 0, W, H);
+
+    // 말리는 줄과 지난 무늬들
+    ctx.strokeStyle = 'rgba(239,232,221,.28)'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(line.x0, line.y); ctx.quadraticCurveTo((line.x0 + line.x1) / 2, line.y + line.sag * 2, line.x1, line.y); ctx.stroke();
+    prints.forEach((pr, i) => {
+      if (pr.flying) return;
+      const r = slotRect(i); if (r.x < line.x0) return;
+      const sway = Math.sin(now / 1000 * .7 + i * 1.3) * .02;
+      ctx.save(); ctx.translate(r.cx, r.cy); ctx.rotate(sway);
+      ctx.shadowColor = 'rgba(0,0,0,.6)'; ctx.shadowBlur = 8 * DPR; ctx.shadowOffsetY = 3 * DPR;
+      ctx.drawImage(pr.img, -r.w / 2, 4, r.w, r.h); ctx.shadowColor = 'transparent';
+      ctx.fillStyle = '#6b5a48'; ctx.fillRect(-3, 0, 6, 9);   // 집게
+      ctx.restore();
+    });
+
+    // 물판
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,.7)'; ctx.shadowBlur = 24 * DPR;
+    roundRect(ctx, tray.x - 6, tray.y - 6, tray.w + 12, tray.h + 12, 12); ctx.fillStyle = '#1b1917'; ctx.fill();
+    ctx.restore();
+    ctx.save(); roundRect(ctx, tray.x, tray.y, tray.w, tray.h, 7); ctx.clip();
+    const wg = ctx.createLinearGradient(tray.x, tray.y, tray.x + tray.w, tray.y + tray.h);
+    wg.addColorStop(0, '#111a20'); wg.addColorStop(1, '#0a0f13'); ctx.fillStyle = wg; ctx.fillRect(tray.x, tray.y, tray.w, tray.h);
+    ctx.drawImage(inkLayer, tray.x, tray.y, tray.w, tray.h);
+    const gl = ctx.createLinearGradient(tray.x, tray.y, tray.x + tray.w * .6, tray.y + tray.h);   // 물 표면의 은은한 빛
+    gl.addColorStop(0, 'rgba(255,255,255,.05)'); gl.addColorStop(.45, 'rgba(255,255,255,0)'); gl.addColorStop(1, 'rgba(255,255,255,.02)');
+    ctx.fillStyle = gl; ctx.fillRect(tray.x, tray.y, tray.w, tray.h);
+    for (let i = ripples.length - 1; i >= 0; i--) {   // 방울이 닿은 자리의 물결
+      const q = ripples[i]; q.t += dt; if (q.t > .7) { ripples.splice(i, 1); continue; }
+      ctx.strokeStyle = `rgba(239,232,221,${.22 * (1 - q.t / .7)})`; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(tray.x + q.x * tray.s, tray.y + q.y * tray.s, 6 + 60 * ease(q.t / .7), 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.restore();
+
+    // 먹물 그릇
+    for (const p of pots) {
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fillStyle = '#24211e'; ctx.fill();
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r * .72, 0, Math.PI * 2); ctx.fillStyle = p.ink.clear ? '#16222b' : p.ink.col; ctx.fill();
+      if (p.ink.clear) { ctx.strokeStyle = 'rgba(239,232,221,.35)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(p.x - p.r * .2, p.y - p.r * .2, p.r * .25, Math.PI * 1.1, Math.PI * 1.7); ctx.stroke(); }
+      if (INKS[inkIdx] === p.ink) { ctx.strokeStyle = 'rgba(239,232,221,.6)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(p.x, p.y, p.r + 4, 0, Math.PI * 2); ctx.stroke(); }
+    }
+
+    // 종이
+    if (!anim) {
+      const r = paperDrag ? { x: paperDrag.x - paperDrag.dx, y: paperDrag.y - paperDrag.dy, w: paperRest.w, h: paperRest.h, rot: 0 } : paperRest;
+      drawPaper(ctx, r, null, paperDrag ? 22 : 10);
+    } else {   // 덮고, 기다리고, 들어 올려, 줄에 건다
+      anim.t += dt;
+      const T = anim.t, trayR = { x: tray.x, y: tray.y, w: tray.w, h: tray.h, rot: 0 };
+      if (T < .45) { const u = ease(T / .45); drawPaper(ctx, { x: lerp(anim.from.x, trayR.x, u), y: lerp(anim.from.y, trayR.y, u), w: lerp(anim.from.w, trayR.w, u), h: lerp(anim.from.h, trayR.h, u), rot: lerp(anim.from.rot, 0, u) }, null, 18); }
+      else if (T < 1.1) { if (!anim.img) { anim.img = makePrint(); drops = []; growing = []; dirty = true; } drawPaper(ctx, trayR, null, 6); }
+      else if (T < 1.7) { const u = ease((T - 1.1) / .6); drawPaper(ctx, { x: trayR.x - 8 * u, y: trayR.y - 14 * u, w: trayR.w + 16 * u, h: trayR.h + 16 * u, rot: -.015 * u }, anim.img, 10 + 26 * u); }
+      else {
+        if (!anim.pr) { anim.pr = { img: anim.img, flying: true }; prints.push(anim.pr); }
+        const u = ease(clamp((T - 1.7) / .9, 0, 1)), dst = slotRect(prints.indexOf(anim.pr));
+        const from = { x: trayR.x - 8, y: trayR.y - 14, w: trayR.w + 16, h: trayR.h + 16 };
+        drawPaper(ctx, { x: lerp(from.x, dst.x, u), y: lerp(from.y, dst.y + 4, u), w: lerp(from.w, dst.w, u), h: lerp(from.h, dst.h, u), rot: -.015 * (1 - u) }, anim.img, 36 * (1 - u) + 8);
+        if (u >= 1) { anim.pr.flying = false; anim = null; }
+      }
+    }
+
+    // 붓끝
+    if (ptr.mouse && !paperDrag && !anim && inTray(ptr.x, ptr.y) && view === null) {
+      cv.style.cursor = 'none';
+      const ink = INKS[inkIdx];
+      ctx.beginPath(); ctx.arc(ptr.x, ptr.y, 3.2, 0, Math.PI * 2); ctx.fillStyle = ink.clear ? '#2b3a45' : ink.col; ctx.fill();
+      ctx.strokeStyle = 'rgba(239,232,221,.45)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(ptr.x, ptr.y, 7, 0, Math.PI * 2); ctx.stroke();
+    } else cv.style.cursor = ptr.mouse && (potAt(ptr.x, ptr.y) || onPaper(ptr.x, ptr.y)) ? 'pointer' : 'default';
+
+    // 크게 보기
+    if (view !== null && prints[view]) {
+      ctx.fillStyle = 'rgba(5,5,6,.86)'; ctx.fillRect(0, 0, W, H);
+      const img = prints[view].img, k = Math.min(W * .84 / PW, H * .8 / PH);
+      drawPaper(ctx, { x: (W - PW * k) / 2, y: (H - PH * k) / 2, w: PW * k, h: PH * k, rot: 0 }, img, 30);
+    }
+    requestAnimationFrame(frame);
+  }
+  addEventListener('pointermove', e => { ptr = { x: e.clientX, y: e.clientY, mouse: e.pointerType === 'mouse' }; });
+  addEventListener('resize', layout);
+  layout();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

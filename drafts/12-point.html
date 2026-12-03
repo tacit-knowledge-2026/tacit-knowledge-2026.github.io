@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>점 · Point</title>
+<style>
+  :root { --ground: #0c0c0b; color-scheme: dark; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--ground); overscroll-behavior: none; }
+  body { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent;
+         padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  canvas { position: fixed; left: 0; top: 0; display: block; cursor: zoom-in; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(() => {
+  const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+  const TAU = Math.PI * 2;
+  const PAL = { k: '#0c0c0b', w: '#f0ede6', r: '#e2392b', b: '#2050a4', o: '#efa43a', g: '#8e9fa7' };
+  const INK = { k: 'w', w: 'k', r: 'k', b: 'w', o: 'k', g: 'k' };                 // 바탕 위의 먹
+  const ACC = { k: ['r', 'o'], w: ['r', 'b', 'o'], r: ['w', 'k'], b: ['o', 'w'], o: ['r', 'b'], g: ['w', 'r'] };
+
+  function rng(seed) {
+    let a = seed >>> 0;
+    const R = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ t >>> 15, t | 1); t ^= t + Math.imul(t ^ t >>> 7, t | 61); return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+    R.range = (x, y) => x + (y - x) * R(); R.int = (x, y) => y === undefined ? Math.floor(R() * x) : x + Math.floor(R() * (y - x + 1));
+    R.pick = arr => arr[Math.floor(R() * arr.length)];
+    return R;
+  }
+  const mix = (a, b) => { let h = Math.imul(a ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(b + 0x632be5ab, 0xc2b2ae35); h = Math.imul(h ^ h >>> 13, 0x27d4eb2f); return (h ^ h >>> 16) >>> 0; };
+  const dot = (x, y, r, c) => ({ t: 'dot', x, y, r, c });
+  const seg = (x1, y1, x2, y2, w, c, cap) => ({ t: 'seg', x1, y1, x2, y2, w, c, cap: cap || 'butt' });
+  const cut = (a, b, c, d) => (d <= a || c >= b) ? [[a, b]] : [[a, c], [d, b]].filter(([p, q]) => q - p > .004);
+
+  /* 점 하나 안에 놓이는 구성들. 반지름 1인 원 안의 좌표 */
+  const G = {
+    grid(R, P) {
+      const n = R.pick([3, 4, 5, 5, 7, 7, 9]), e = n <= 4 ? .42 : .5, s = 2 * e / (n - 1), out = [];
+      const squares = R() < .3, rad = s * R.range(.16, .28), sp = R.int(n * n), sp2 = R() < .5 ? R.int(n * n) : -1;
+      if (R() < .35) for (let i = 0; i < n; i++) { const v = -e + i * s; out.push(seg(-e, v, e, v, s * .025, P.ink), seg(v, -e, v, e, s * .025, P.ink)); }
+      for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+        const x = -e + i * s, y = -e + j * s, k = j * n + i;
+        if (k === sp) out.push(dot(x, y, rad * 1.75, P.acc[0]));
+        else if (k === sp2) out.push(dot(x, y, rad * 1.4, P.ink));
+        else if (squares) out.push({ t: 'sq', x, y, s: rad * 1.6, c: P.ink });
+        else out.push(dot(x, y, rad, P.ink));
+      }
+      return out;
+    },
+    halftone(R, P) {
+      const n = R.pick([9, 11, 13]), e = .62, s = 2 * e / (n - 1), a = R() * TAU, dx = Math.cos(a), dy = Math.sin(a), out = [];
+      for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+        const x = -e + i * s, y = -e + j * s; if (x * x + y * y > .72 * .72) continue;
+        const r = s * .5 * Math.pow(1 - ((x * dx + y * dy) / .72 + 1) / 2, 1.25);
+        if (r > s * .05) out.push(dot(x, y, r, P.ink));
+      }
+      return out;
+    },
+    rings(R, P) {
+      const cx = R.range(-.12, .12), cy = R.range(-.12, .12), n = R.int(5, 9), st = .72 / (n + .5), bold = R() < .55, out = [];
+      for (let k = 1; k <= n; k++) out.push({ t: 'ring', x: cx, y: cy, r: k * st, w: st * (bold ? .46 : .1), c: P.ink });
+      out.push(dot(cx, cy, st * .42, R() < .6 ? P.acc[0] : P.ink));
+      if (R() < .5) {
+        const a = R() * TAU, d = R.range(.28, .45), x2 = cx + Math.cos(a) * d, y2 = cy + Math.sin(a) * d, n2 = R.int(3, 6), st2 = st * .85;
+        for (let k = 1; k <= n2; k++) out.push({ t: 'ring', x: x2, y: y2, r: k * st2, w: st2 * (bold ? .46 : .1), c: P.ink });
+        out.push(dot(x2, y2, st2 * .42, P.ink));
+      }
+      return out;
+    },
+    stripes(R, P) {
+      const out = [];
+      if (R() < .5) {
+        const k = R.int(9, 13), p = 1.25 / k, top = -.62, th = p * .45, xl = -.6, xr = .6, j = R.int(k - 4, k - 2), bx = R.range(-.3, .3), br = p * .95;
+        let apex = 0;
+        for (let i = 0; i < k; i++) {
+          const y = top + (i + .5) * p;
+          if (i < j) { out.push(seg(xl, y, xr, y, th, P.ink)); continue; }
+          if (i === j) apex = y + p * .6 + br + th * .5; else apex = Math.max(y, apex + th + p * .12);
+          out.push({ t: 'poly', pts: [[xl, y], [bx, apex], [xr, y]], w: th, c: P.ink });
+          if (i === j) out.push(dot(bx, y + p * .6, br, P.acc[0]));
+        }
+      } else {
+        const k = R.int(12, 18), p = 1.2 / k, th = p * .42, top = -.64, bot = .64;
+        const d1 = { x: R.range(-.4, -.05), y: R.range(-.45, -.1), r: R.range(.1, .16) }, d2 = { x: R.range(.05, .4), y: R.range(.1, .45), r: R.range(.1, .16) };
+        for (let i = 0; i < k; i++) {
+          const x = -.6 + (i + .5) * p; let segs = [[top, bot]];
+          for (const d of [d1, d2]) { const m = d.r + p * .55; if (Math.abs(x - d.x) < m) { const hh = Math.sqrt(m * m - (x - d.x) ** 2); segs = segs.flatMap(([a, b]) => cut(a, b, d.y - hh, d.y + hh)); } }
+          for (const [a, b] of segs) out.push(seg(x, a, x, b, th, P.ink));
+        }
+        out.push(dot(d1.x, d1.y, d1.r, P.acc[0]), dot(d2.x, d2.y, d2.r, P.acc[1] || P.ink));
+      }
+      return out;
+    },
+    constellation(R, P) {
+      const cx = R.range(-.15, .15), cy = R.range(-.15, .15), out = [];
+      for (const rr of [.3, .55, .78]) if (R() < .8) out.push({ t: 'ring', x: cx, y: cy, r: rr, w: .004, c: P.ink });
+      if (R() < .6) {
+        const gx = R.range(-.6, -.15), gy = R.range(.0, .35), cs = .085, n = R.int(2, 4);
+        for (let i = 0; i <= n; i++) out.push(seg(gx + i * cs, gy, gx + i * cs, gy + n * cs, .004, P.ink), seg(gx, gy + i * cs, gx + n * cs, gy + i * cs, .004, P.ink));
+      }
+      const m = R.int(6, 10), nodes = [];
+      for (let i = 0; i < m; i++) {
+        const a = R() * TAU, d = R.range(.16, .7), x = cx + Math.cos(a) * d, y = cy + Math.sin(a) * d;
+        if (x * x + y * y > .76 * .76) continue;
+        out.push(seg(cx, cy, x, y, .006, P.ink, 'round'));
+        nodes.push(R() < .45 ? { t: 'ring', x, y, r: R.range(.02, .045), w: .014, c: P.ink, hole: 1 } : dot(x, y, R.range(.022, .06), R() < .2 ? P.acc[0] : P.ink));
+      }
+      out.push(...nodes, { t: 'ring', x: cx, y: cy, r: .05, w: .02, c: P.ink, hole: 1 }, dot(cx, cy, .022, P.ink));
+      return out;
+    },
+    bauhaus(R, P) {
+      const out = [], at = r => { const a = R() * TAU, d = Math.sqrt(R()) * Math.max(0, .78 - r); return [Math.cos(a) * d, Math.sin(a) * d]; };
+      const br = R.range(.24, .34), [bx, by] = at(br); out.push(dot(bx, by, br, R() < .5 ? P.ink : P.acc[0]));
+      const mr = R.range(.11, .19), [mx, my] = at(mr); out.push(dot(mx, my, mr, P.acc[1] || P.acc[0]));
+      const ts = R.range(.3, .44), [tx, ty] = at(ts * .7), rot = R.int(4) * Math.PI / 2, c = Math.cos(rot), s = Math.sin(rot);
+      out.push({ t: 'poly', fill: 1, c: R() < .5 ? P.ink : P.acc[0], pts: [[-.5, -.4], [.5, -.4], [.5, .45]].map(([x, y]) => [tx + (x * c - y * s) * ts, ty + (x * s + y * c) * ts]) });
+      const ss = R.range(.18, .28), [sx, sy] = at(ss * .7);
+      out.push({ t: 'poly', close: 1, w: .014, c: P.acc.includes('b') ? 'b' : P.ink, pts: [[sx - ss / 2, sy - ss / 2], [sx + ss / 2, sy - ss / 2], [sx + ss / 2, sy + ss / 2], [sx - ss / 2, sy + ss / 2]] });
+      const lx = R.range(-.3, .45), nl = R.pick([1, 2, 3]);
+      for (let i = 0; i < nl; i++) out.push(seg(lx + i * .026, -.8, lx + i * .026, R.range(.3, .6), .007, P.ink));
+      const [qx, qy] = at(.05); out.push(dot(qx, qy, R.range(.028, .045), P.ink));
+      return out;
+    },
+    ink(R, P) {
+      const out = [], pts = [];
+      for (let j = 0; j < 7; j++) for (let i = 0; i < 6; i++) {
+        if (R() < .3) continue;
+        const x = -.55 + i * .22 + R.range(-.05, .05), y = -.62 + j * .2 + R.range(-.04, .04);
+        if (x * x + y * y > .74 * .74) continue;
+        pts.push([x, y, R() < .25 ? R.range(.055, .085) : R.range(.018, .04)]);
+      }
+      for (let k = 0; k < 4 && pts.length > 2; k++) {
+        const a = pts[R.int(pts.length)], h = R() < .6, l = R.range(.25, .5) * (R() < .5 ? -1 : 1), b = h ? [a[0] + l, a[1]] : [a[0], a[1] + l];
+        if (b[0] * b[0] + b[1] * b[1] > .74 * .74) continue;
+        out.push(seg(a[0], a[1], b[0], b[1], .008, P.ink, 'round'), dot(b[0], b[1], R.range(.016, .03), P.ink));
+      }
+      for (const [x, y, r] of pts) out.push(dot(x, y, r, R() < .06 ? P.acc[0] : P.ink));
+      return out;
+    },
+    rhythm(R, P) {
+      const out = [], rows = R.int(5, 9), gap = 1.2 / rows;
+      for (let j = 0; j < rows; j++) {
+        const y = -.6 + (j + .5) * gap, x0 = R.range(-.5, -.1), len = R.range(.3, .7), lines = R.int(2, 4);
+        for (let l = 0; l < lines; l++) { const yy = y + l * gap * .16 - gap * .2; out.push(seg(x0, yy, x0 + len, yy, .005, P.ink)); }
+        out.push(dot(x0, y - gap * .2, R.range(.014, .024), P.ink), dot(x0 + len, y, R.range(.014, .024), P.ink));
+        if (R() < .35) out.push(dot(x0 + len * R.range(.3, .7), y - gap * .04, R.range(.025, .042), R() < .45 ? P.acc[0] : P.ink));
+      }
+      return out;
+    },
+    balance(R, P) {
+      const out = [], n = R.int(2, 3);
+      for (let i = 0; i < n; i++) {
+        const y = -.38 + i * (.76 / (n - 1)) + R.range(-.05, .05), a = R.range(-.18, .18), len = R.range(1, 1.25), cx = R.range(-.08, .08);
+        const ux = Math.cos(a), uy = Math.sin(a), x1 = cx - ux * len / 2, y1 = y - uy * len / 2, x2 = cx + ux * len / 2, y2 = y + uy * len / 2;
+        out.push(seg(x1, y1, x2, y2, .012, P.ink));
+        for (let k = R.int(1, 2); k > 0; k--) {
+          const t = R.range(.15, .85), r = R.range(.06, .15), px = x1 + (x2 - x1) * t, py = y1 + (y2 - y1) * t;
+          out.push(dot(px + uy * r, py - ux * r, r, R() < .55 ? P.ink : P.acc[R.int(P.acc.length)]));
+        }
+      }
+      return out;
+    },
+  };
+  const KINDS = Object.keys(G);
+
+  /* 맨 처음의 종이: 검은 바탕 위 아홉 줄 아홉 칸의 흰 점 */
+  const base = (Math.random() * 1e9) | 0;
+  function page() {
+    const prims = [], sp = 2 + 9 * 6;
+    for (let j = 0; j < 9; j++) for (let i = 0; i < 9; i++) prims.push(dot(-1 + i * .25, -1 + j * .25, j * 9 + i === sp ? .088 : .066, 'w'));
+    prims.forEach((p, k) => { p.s = mix(base, k + 1); });
+    return { bg: 'k', type: 'page', prims };
+  }
+  const cache = new Map();
+  function node(seed, bg, ptype) {
+    const key = seed + ':' + bg; let n = cache.get(key); if (n) return n;
+    const R = rng(seed), kinds = KINDS.filter(k => k !== ptype), type = kinds[R.int(kinds.length)];
+    const acc = ACC[bg].slice(); if (R() < .5) acc.reverse();
+    const prims = G[type](R, { ink: INK[bg], acc });
+    let k = 0; for (const p of prims) if (p.t === 'dot') p.s = mix(seed, ++k);
+    n = { bg, type, prims };
+    if (cache.size > 3000) cache.clear();
+    cache.set(key, n); return n;
+  }
+
+  /* 그리기: 점이 충분히 커지면 그 안의 구성이 서서히 드러난다 */
+  let W = 0, H = 0, DPR = 1, RMIN = 20, RMAX = 56;
+  const smooth = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  function drawNode(n, ox, oy, s, alpha, depth) {
+    for (const p of n.prims) {
+      ctx.globalAlpha = alpha;
+      if (p.t === 'dot') {
+        const X = ox + p.x * s, Y = oy + p.y * s, r = p.r * s;
+        if (r < .3 || X + r < 0 || X - r > W || Y + r < 0 || Y - r > H) continue;
+        ctx.fillStyle = PAL[p.c]; ctx.beginPath(); ctx.arc(X, Y, r, 0, TAU); ctx.fill();
+        if (r > RMIN && depth < 14) {
+          ctx.save(); ctx.beginPath(); ctx.arc(X, Y, r, 0, TAU); ctx.clip();
+          drawNode(node(p.s, p.c, n.type), X, Y, r, alpha * smooth(RMIN, RMAX, r), depth + 1);
+          ctx.restore();
+        }
+      } else if (p.t === 'ring') {
+        const X = ox + p.x * s, Y = oy + p.y * s, r = p.r * s, w = p.w * s;
+        if (X + r + w < 0 || X - r - w > W || Y + r + w < 0 || Y - r - w > H || (r - w > Math.hypot(Math.max(X, W - X), Math.max(Y, H - Y)))) continue;
+        ctx.beginPath(); ctx.arc(X, Y, r, 0, TAU);
+        if (p.hole) { ctx.fillStyle = PAL[n.bg]; ctx.fill(); }
+        ctx.strokeStyle = PAL[p.c]; ctx.lineWidth = Math.max(.6, w); ctx.stroke();
+      } else if (p.t === 'seg') {
+        const x1 = ox + p.x1 * s, y1 = oy + p.y1 * s, x2 = ox + p.x2 * s, y2 = oy + p.y2 * s, w = p.w * s;
+        if (Math.max(x1, x2) + w < 0 || Math.min(x1, x2) - w > W || Math.max(y1, y2) + w < 0 || Math.min(y1, y2) - w > H) continue;
+        ctx.strokeStyle = PAL[p.c]; ctx.lineWidth = Math.max(.6, w); ctx.lineCap = p.cap;
+        ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+      } else if (p.t === 'sq') {
+        const X = ox + p.x * s, Y = oy + p.y * s, h = p.s * s / 2;
+        if (X + h < 0 || X - h > W || Y + h < 0 || Y - h > H || h < .2) continue;
+        ctx.fillStyle = PAL[p.c]; ctx.fillRect(X - h, Y - h, h * 2, h * 2);
+      } else {
+        ctx.beginPath(); p.pts.forEach(([x, y], i) => i ? ctx.lineTo(ox + x * s, oy + y * s) : ctx.moveTo(ox + x * s, oy + y * s));
+        if (p.fill) { ctx.closePath(); ctx.fillStyle = PAL[p.c]; ctx.fill(); }
+        else { if (p.close) ctx.closePath(); ctx.strokeStyle = PAL[p.c]; ctx.lineWidth = Math.max(.6, p.w * s); ctx.lineJoin = 'miter'; ctx.lineCap = 'butt'; ctx.stroke(); }
+      }
+    }
+  }
+
+  /* 시점: 지금 들어와 있는 점(root)을 기준으로 한 좌표. 더 깊이 들어가면 그 안의 점이 새 기준이 된다 */
+  let root = page(), stack = [], cam = { x: 0, y: 0, s: 1 }, dirty = true;
+  const covers = (cx, cy, r) => [[0, 0], [W, 0], [0, H], [W, H]].every(([x, y]) => (x - cx) ** 2 + (y - cy) ** 2 <= r * r);
+  function normalize() {
+    for (let g = 0; g < 12; g++) {
+      let hit = null;
+      for (const p of root.prims) if (p.t === 'dot' && covers(cam.x + p.x * cam.s, cam.y + p.y * cam.s, p.r * cam.s)) { hit = p; break; }
+      if (!hit) break;
+      stack.push({ n: root, p: hit });
+      cam.x += hit.x * cam.s; cam.y += hit.y * cam.s; cam.s *= hit.r;
+      root = node(hit.s, hit.c, root.type);
+    }
+    while (stack.length && !covers(cam.x, cam.y, cam.s)) {
+      const { n, p } = stack.pop();
+      cam.s /= p.r; cam.x -= p.x * cam.s; cam.y -= p.y * cam.s; root = n;
+    }
+    if (!stack.length) {
+      const smin = Math.min(W, H) * .4;
+      if (cam.s < smin) { const k = smin / cam.s; cam.x = W / 2 + (cam.x - W / 2) * k; cam.y = H / 2 + (cam.y - H / 2) * k; cam.s = smin; }
+      const room = (cam.s - smin) * 1.1;
+      cam.x = Math.max(W / 2 - room, Math.min(W / 2 + room, cam.x));
+      cam.y = Math.max(H / 2 - room, Math.min(H / 2 + room, cam.y));
+    }
+    const smax = Math.min(W, H) * 2e5;
+    if (cam.s > smax) { const k = smax / cam.s; cam.x = W / 2 + (cam.x - W / 2) * k; cam.y = H / 2 + (cam.y - H / 2) * k; cam.s = smax; }
+    dirty = true;
+  }
+  /* 들어갈수록 가장 가까운 점이 시선 쪽으로 조금씩 끌려온다 */
+  function nearest(px, py) {
+    let best = null, bs = Infinity;
+    const big = Math.min(W, H) * .25;
+    (function walk(n, ox, oy, s, depth) {
+      for (const p of n.prims) {
+        if (p.t !== 'dot') continue;
+        const X = ox + p.x * s, Y = oy + p.y * s, r = p.r * s;
+        if (r < 1.5 || X + r < 0 || X - r > W || Y + r < 0 || Y - r > H) continue;
+        const d = Math.hypot(px - X, py - Y);
+        if (r <= big && d < Math.max(70, r * 3)) { const sc = d / (r + 14); if (sc < bs) { bs = sc; best = { X, Y }; } }
+        if (r > RMIN && depth < 6) walk(node(p.s, p.c, n.type), X, Y, r, depth + 1);
+      }
+    })(root, cam.x, cam.y, cam.s, 0);
+    return best;
+  }
+  function zoomAt(x, y, k) {
+    if (k > 1) { const t = nearest(x, y); if (t) { const f = 1 - Math.pow(k, -.7); cam.x += (x - t.X) * f; cam.y += (y - t.Y) * f; } }
+    cam.x = x + (cam.x - x) * k; cam.y = y + (cam.y - y) * k; cam.s *= k; normalize();
+  }
+
+  function layout() {
+    const first = !W, ow = W, oh = H;
+    DPR = Math.min(window.devicePixelRatio || 1, 2); W = innerWidth; H = innerHeight;
+    cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR); cv.style.width = W + 'px'; cv.style.height = H + 'px';
+    if (first) { cam = { x: W / 2, y: H / 2, s: Math.min(W, H) * .4 }; }
+    else { cam.x += (W - ow) / 2; cam.y += (H - oh) / 2; }
+    normalize();
+  }
+
+  /* 휠·트랙패드·두 손가락으로 줌, 끌어서 옮기기, 두 번 눌러 한 걸음 들어가기 */
+  const pend = { x: 0, y: 0, l: 0 };
+  const push = (x, y, l) => { pend.x = x; pend.y = y; pend.l += l; };
+  addEventListener('wheel', e => {
+    e.preventDefault();
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
+    push(e.clientX, e.clientY, -e.deltaY * unit * (e.ctrlKey ? .011 : .0024));
+  }, { passive: false });
+  document.addEventListener('gesturestart', e => e.preventDefault());
+  const pts = new Map(); let pinch = null, lastTap = { t: 0, x: 0, y: 0 }, moved = 0;
+  addEventListener('pointerdown', e => {
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); moved = 0;
+    if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; }
+  });
+  addEventListener('pointermove', e => {
+    const p = pts.get(e.pointerId); if (!p) return;
+    const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY; moved += Math.abs(dx) + Math.abs(dy);
+    if (pts.size === 1) { cam.x += dx; cam.y += dy; normalize(); }
+    else if (pts.size === 2 && pinch) {
+      const [a, b] = [...pts.values()], d = Math.hypot(a.x - b.x, a.y - b.y), mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      cam.x += mx - pinch.x; cam.y += my - pinch.y;
+      zoomAt(mx, my, d / Math.max(1, pinch.d)); pinch = { d, x: mx, y: my };
+    }
+  });
+  const up = e => {
+    if (!pts.has(e.pointerId)) return;
+    pts.delete(e.pointerId); if (pts.size < 2) pinch = null;
+    if (e.type === 'pointerup' && moved < 10 && pts.size === 0) {
+      const now = performance.now();
+      if (now - lastTap.t < 320 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 30) { push(e.clientX, e.clientY, Math.log(3)); lastTap.t = 0; }
+      else lastTap = { t: now, x: e.clientX, y: e.clientY };
+    }
+  };
+  addEventListener('pointerup', up); addEventListener('pointercancel', up);
+  addEventListener('keydown', e => {
+    if (e.key === '+' || e.key === '=') push(W / 2, H / 2, .6);
+    if (e.key === '-' || e.key === '_') push(W / 2, H / 2, -.6);
+  });
+
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(.05, (now - last) / 1000); last = now;
+    if (Math.abs(pend.l) > 1e-4) { const st = pend.l * (1 - Math.exp(-dt * 11)); pend.l -= st; zoomAt(pend.x, pend.y, Math.exp(st)); }
+    else pend.l = 0;
+    if (dirty) {
+      dirty = false;
+      ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.globalAlpha = 1;
+      ctx.fillStyle = PAL[root.bg]; ctx.fillRect(0, 0, W, H);
+      drawNode(root, cam.x, cam.y, cam.s, 1, 0);
+    }
+    requestAnimationFrame(frame);
+  }
+  addEventListener('resize', layout);
+  layout();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

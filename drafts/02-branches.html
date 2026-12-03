@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>:root{color-scheme:light}body{margin:0;font:14px/1.45 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",system-ui,sans-serif}img{max-width:100%}[hidden]{display:none!important}</style>
+</head>
+<body>
+<title>갈래 · Branches</title>
+<style>
+  /* 화면 전체가 캔버스 · 가운데에 지금의 구성, 위로 다섯 갈래, 아래로 지나온 줄기 */
+  :root {
+    --bg: #0b0b0c; --ink: #efe8dd; --shade: rgba(0, 0, 0, .45);
+    --serif: "Noto Serif KR", "Nanum Myeongjo", AppleMyungjo, Batang, serif;
+    color-scheme: dark;
+  }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); overscroll-behavior: none; }
+  body { color: var(--ink); -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent;
+         padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  canvas { position: fixed; left: 0; top: 0; display: block; touch-action: none; }
+  #veil { position: fixed; inset: 0; pointer-events: none;
+          background: radial-gradient(ellipse at 50% 46%, transparent 55%, var(--shade) 100%); }
+  #word { position: fixed; left: 0; right: 0; bottom: calc(7vh + env(safe-area-inset-bottom, 0px));
+          padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+          text-align: center; pointer-events: none; font: 300 15px/1 var(--serif); letter-spacing: .6em; text-indent: .6em;
+          color: var(--ink); opacity: .42; transition: opacity 1.8s ease; }
+  #word.quick { transition-duration: .4s; }
+</style>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@300&display=swap">
+
+<canvas id="c"></canvas>
+<div id="veil"></div>
+<div id="word">끌리는 쪽으로</div>
+<script>
+/*  갈래 — Branches
+
+    재료는 조형의 가장 작은 알파벳 다섯 가지 — 점 · 직선 · 곡선 · 원 · 사각형 (점 · 선 · 면).
+    무엇을 그렸는지가 아니라 어디에, 얼마나 크게, 어떤 각도와 굽이로, 어떤 색으로 놓였는지만으로
+    좋고 나쁨이 갈리도록, 형태를 더 쪼갤 수 없는 단위까지 줄였다. 남는 것은 관계뿐이다.
+
+    다섯 갈래는 매번 서로 다른 발상에서 나온다 —
+    흩뜨리기 · 모으기 · 키우기 · 기울이기 · 되풀이 · 덜어내기 · 더하기 · 바꾸기 · 물들이기 · 잘라내기 · 구부리기 · 뒤집기 · 정렬하기 · 다듬기.
+    하나의 시안 앞에서도 갈 수 있는 길은 여럿이다. 그러나 어느 쪽이 나은지는 모른다. 고르는 것은 사람이다.
+    고른 것은 줄기가 되고, 고르지 않은 것들은 곁가지로 남는다. 되돌아가 다른 길로 가면 갈래가 생긴다.
+
+    · 위의 변주를 누르면 고르기     · 아래의 이전 것을 누르면 되돌아가기
+    · 가운데를 누르면 다른 발상들     · 휠로 멀리 보기 (가만히 두면 지나온 길 전체가 보인다)
+    · 변주는 왼쪽일수록 덜어낸 쪽, 오른쪽일수록 더한 쪽 — 나무는 당신의 취향 쪽으로 기운다
+    · 멀리서 보면 나무의 마디마다 그때 고른 구성의 대표색이 남아, 색이 흘러온 길이 보인다       */
+(() => {
+  const css = getComputedStyle(document.documentElement);
+  const tok = (name, fallback) => css.getPropertyValue(name).trim() || fallback;
+  const TAU = Math.PI * 2, PI = Math.PI;
+  const BG = tok('--bg', '#0b0b0c'), INK = tok('--ink', '#efe8dd'), SERIF = tok('--serif', 'serif');
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;   // 움직임을 줄인 설정이면 이동은 즉시
+  const SLOTS = 5, MAX_EL = 10;
+  const LABELS = true;   // 선택지 아래에 발상의 이름을 옅게 (false면 숨김)
+  const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+  const word = document.getElementById('word');
+  let W = 0, H = 0, DPR = 1, portrait = false;
+
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const rint = n => Math.floor(Math.random() * n);
+  const pick = arr => arr[rint(arr.length)];
+  const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+  const gauss = () => Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(TAU * Math.random());
+  const shuffle = arr => { for (let i = arr.length - 1; i > 0; i--) { const j = rint(i + 1); [arr[i], arr[j]] = [arr[j], arr[i]]; } return arr; };
+  const near = (grid, v) => grid.reduce((m, p) => Math.abs(p - v) < Math.abs(m - v) ? p : m);
+
+  /* OKLCH → sRGB (색역을 벗어나면 채도를 낮춰 맞춘다) */
+  function oklch(L, C, h) {
+    const hr = h * PI / 180;
+    for (let i = 0; ; i++, C *= .9) {
+      const a = C * Math.cos(hr), b = C * Math.sin(hr);
+      const l = (L + .3963377774 * a + .2158037573 * b) ** 3;
+      const m = (L - .1055613458 * a - .0638541728 * b) ** 3;
+      const s = (L - .0894841775 * a - 1.291485548 * b) ** 3;
+      const lin = [4.0767416621 * l - 3.3077115913 * m + .2309699292 * s,
+                  -1.2684380046 * l + 2.6097574011 * m - .3413193965 * s,
+                  -.0041960863 * l - .7034186147 * m + 1.707614701 * s];
+      if (i > 30 || lin.every(v => v > -1e-4 && v < 1.0001))
+        return lin.map(v => Math.round(255 * clamp(v <= .0031308 ? 12.92 * v : 1.055 * Math.max(v, 0) ** (1 / 2.4) - .055, 0, 1)));
+    }
+  }
+
+  /* ── 조형의 알파벳: 점 · 직선 · 곡선 · 원 · 사각형 ──
+     요소 하나 = { t 종류, x y 위치, s 크기, a 각도, q 굽이(곡선: 현을 따라 놓인 조절점들의 높이), r 비례(사각형),
+                  f 면/윤곽, w 굵기, c 색 번호, o 불투명도 }
+     구성 하나 = { els: 요소들, pal: 세 가지 색 [L, C, h] } — 평면은 −1..1 의 정사각형이고, 넘치는 부분은 잘린다   */
+  const TYPES = ['point', 'line', 'curve', 'circle', 'rect'];
+  const SIZE = { point: [.016, .04], line: [.1, 1.4], curve: [.12, 1.2], circle: [.03, .95], rect: [.04, .95] };
+  const ORIENTED = { line: 1, curve: 1, rect: 1 };   // 원과 점은 돌려도 모양이 같다
+
+  const waves = n => {   // 굽이 n개: 대개 번갈아 오르내리고, 가끔은 제멋대로
+    const sg = Math.random() < .5 ? -1 : 1;
+    return Array.from({ length: n }, (_, i) => sg * (i % 2 ? -1 : 1) * rnd(.25, .85) * (Math.random() < .2 ? -1 : 1));
+  };
+  function fresh(t = pick(TYPES)) {
+    const [lo, hi] = SIZE[t];
+    return { t, x: rnd(-.6, .6), y: rnd(-.6, .6), s: rnd(lo, lo + (hi - lo) * .45),
+             a: Math.random() < .5 ? rint(8) * PI / 4 : rnd(0, PI), q: waves(1 + rint(4)),
+             r: Math.random() < .4 ? 1 : rnd(.08, 1.2), f: Math.random() < .6, w: rnd(.008, .024), c: rint(3), o: 1 };
+  }
+  const copy = e => ({ ...e, q: e.q.slice() });
+  const clone = g => ({ els: g.els.map(copy), pal: g.pal.map(p => p.slice()) });
+  function tidy(e) {   // 범위 지키기. 중심은 평면 근처에 두되, 가장자리 밖으로 넘치는 것은 허용
+    const [lo, hi] = SIZE[e.t];
+    e.s = clamp(e.s, lo, hi);
+    e.r = clamp(e.r, .06, 1.5); e.w = clamp(e.w, .005, .04); e.o = clamp(e.o, .35, 1);
+    e.q = (e.q.length ? e.q : [.5]).slice(0, 6).map(v => clamp(v, -1.1, 1.1));
+    e.x = clamp(e.x, -1.2, 1.2); e.y = clamp(e.y, -1.2, 1.2);
+    return e;
+  }
+  const reach = e => e.s * (e.t === 'rect' ? Math.hypot(1, e.r) : e.t === 'curve' ? 1 + Math.max(...e.q.map(Math.abs)) : 1);
+  const visible = e => Math.abs(e.x) - reach(e) < .97 && Math.abs(e.y) - reach(e) < .97;
+  function finish(g) {   // 색 문자열과 대표색(가장 넓게 쓰인 색)을 미리 계산
+    g.rgb = g.pal.map(p => { const c = oklch(p[0], p[1], p[2]); return `rgb(${c[0]},${c[1]},${c[2]})`; });
+    const area = [0, 0, 0];
+    for (const e of g.els) {
+      const s = Math.min(e.s, 1), solid = e.f || e.t === 'point';
+      const a = e.t === 'point' ? s * s * PI * 4
+              : e.t === 'circle' ? (solid ? PI * s * s : TAU * s * e.w * 3)
+              : e.t === 'rect' ? (solid ? 4 * s * s * e.r : 4 * s * (1 + e.r) * e.w * 3)
+              : 2 * s * e.w * 3 * (e.t === 'curve' ? 1.3 : 1);
+      area[e.c] += a * e.o;
+    }
+    g.key = g.rgb[area.indexOf(Math.max(...area))];
+    return g;
+  }
+
+  /* ── 형태와 색을 다루는 손놀림 ── */
+  function reshape(e) {   // 곡선: 더 · 덜 휘게, 굽이를 더하거나 빼기, 한 굽이만 바꾸기
+    const r = Math.random();
+    if (r < .3) e.q = e.q.map(v => v * Math.exp(gauss() * .45));
+    else if (r < .55 && e.q.length < 6) { const i = rint(e.q.length + 1), nb = e.q[i] ?? e.q[i - 1]; e.q.splice(i, 0, -Math.sign(nb || 1) * rnd(.25, .8)); }
+    else if (r < .7 && e.q.length > 1) e.q.splice(rint(e.q.length), 1);
+    else { const i = rint(e.q.length); e.q[i] += gauss() * .45; }
+  }
+  function morph(e) {   // 다른 알파벳으로
+    const to = pick({ point: ['circle'], line: ['curve', 'rect'], curve: ['line', 'circle'], circle: ['point', 'rect', 'curve'], rect: ['circle', 'line'] }[e.t]);
+    if (to === 'curve') e.q = waves(1 + rint(4));
+    if (to === 'rect' && e.t === 'line') { e.r = rnd(.06, .2); e.f = true; }
+    if (to === 'line' && e.t === 'rect') e.w = clamp(e.s * e.r * .4, .006, .03);
+    if (to === 'rect' && e.t === 'circle') e.r = Math.random() < .5 ? 1 : rnd(.3, 1.4);
+    if (to === 'circle' && e.t === 'point') { e.s = rnd(.08, .25); e.f = Math.random() < .5; }
+    if (to === 'point') e.s = rnd(.016, .04);
+    e.t = to;
+  }
+  function mirror(g, hz) { for (const e of g.els) { if (hz) { e.x = -e.x; e.a = PI - e.a; } else { e.y = -e.y; e.a = -e.a; } e.q = e.q.map(v => -v); } }
+  function drift(p) { p[2] = (p[2] + gauss() * 24 + 360) % 360; p[1] = clamp(p[1] * Math.exp(gauss() * .3), .005, .2); p[0] = clamp(p[0] + gauss() * .05, .52, .96); }
+  function recolor(g) {   // 색의 관계를 새로: 보색 · 유사색 · 무채색에 강조 하나 · 자리 바꾸기
+    const r = Math.random(), h = rnd(0, 360);
+    if (r < .27) g.pal = [[rnd(.86, .95), rnd(.01, .03), h], [rnd(.6, .74), rnd(.13, .2), h + 180], [rnd(.56, .7), rnd(.08, .15), h]];
+    else if (r < .54) { const sp = rnd(18, 40); g.pal = [0, 1, 2].map(i => [rnd(.6, .92), rnd(.06, .15), h + (i - 1) * sp]); }
+    else if (r < .8) g.pal = [[rnd(.88, .95), rnd(.005, .02), h], [rnd(.55, .68), rnd(.005, .03), h], [rnd(.6, .74), rnd(.14, .2), rnd(0, 360)]];
+    else { const order = shuffle([0, 1, 2]); for (const e of g.els) e.c = order[e.c]; const p = pick(g.pal); p[2] = (p[2] + rnd(60, 300)) % 360; p[1] = rnd(.06, .18); }
+  }
+
+  /* 작은 수 (무게 = 자주 나오는 정도) */
+  const MOVES = [
+    [16, g => { const e = pick(g.els); e.x += gauss() * .18; e.y += gauss() * .18; }],                                    // 옮기기
+    [10, g => { const e = pick(g.els); e.s *= Math.exp(gauss() * .35); }],                                                 // 크기
+    [9,  g => { const e = pick(g.els.filter(o => ORIENTED[o.t])); if (e) { e.a += gauss() * .7; if (Math.random() < .35) e.a = Math.round(e.a / (PI / 12)) * PI / 12; } }],   // 돌리기
+    [6,  g => { const e = pick(g.els.filter(o => o.t === 'curve')); if (e) reshape(e); }],                                // 곡선의 굽이
+    [4,  g => { const e = pick(g.els.filter(o => o.t === 'rect')); if (e) e.r *= Math.exp(gauss() * .5); }],              // 비례
+    [4,  g => { const e = pick(g.els.filter(o => o.t === 'circle' || o.t === 'rect')); if (e) e.f = !e.f; }],             // 면 ↔ 윤곽
+    [3,  g => { const e = pick(g.els); e.w *= Math.exp(gauss() * .45); }],                                                 // 굵기
+    [8,  g => { const e = pick(g.els); e.c = (e.c + 1 + rint(2)) % 3; }],                                                  // 다른 색으로
+    [8,  g => drift(pick(g.pal))],                                                                                         // 색이 조금 옮겨 감
+    [2,  g => { const e = pick(g.els); e.o = e.o < 1 ? 1 : .5; }],                                                         // 투명도
+    [5,  g => { const a = pick(g.els), b = pick(g.els); if (a !== b) { if (Math.random() < .5) a.x = b.x; else a.y = b.y; } }],   // 정렬
+    [2,  g => { const i = rint(g.els.length), j = rint(g.els.length); [g.els[i], g.els[j]] = [g.els[j], g.els[i]]; }],    // 앞뒤
+  ];
+  const TOTAL = MOVES.reduce((s, m) => s + m[0], 0);
+  function smallMove(g) { let r = Math.random() * TOTAL; for (const [wgt, fn] of MOVES) if ((r -= wgt) < 0) return fn(g); }
+
+  /* ── 발상: 한 시안에서 갈 수 있는 서로 다른 길들 ── */
+  const IDEAS = [
+    ['흩뜨리기', g => { for (const e of g.els) { e.x += gauss() * .38; e.y += gauss() * .38; }
+                       if (g.els.length > 2) { const a = pick(g.els), b = pick(g.els); [a.x, b.x, a.y, b.y] = [b.x, a.x, b.y, a.y]; } }],
+    ['모으기',   g => { const fx = rnd(-.45, .45), fy = rnd(-.45, .45), f = rnd(.32, .6);
+                       for (const e of g.els) { e.x = fx + (e.x - fx) * f; e.y = fy + (e.y - fy) * f; if (e.t !== 'point') e.s *= rnd(.6, .9); } }],
+    ['키우기',   g => { const big = pick(g.els.filter(e => e.t !== 'point')) || g.els[0]; big.s *= rnd(1.8, 3);
+                       for (const e of g.els) if (e !== big && e.t !== 'point') e.s *= rnd(.55, .85); }],
+    ['기울이기', g => { if (Math.random() < .5) { const th = (Math.random() < .5 ? -1 : 1) * rnd(.25, .8), c = Math.cos(th), s = Math.sin(th);
+                         for (const e of g.els) { [e.x, e.y] = [e.x * c - e.y * s, e.x * s + e.y * c]; e.a += th; } }
+                       else for (const e of g.els) if (ORIENTED[e.t]) e.a += (Math.random() < .5 ? -1 : 1) * rnd(.5, 1.6); }],
+    ['되풀이',   g => { const src = pick(g.els), n = 2 + rint(3), thin = src.t === 'line' || src.t === 'curve';
+                       const ang = thin ? src.a + PI / 2 : Math.random() < .4 ? 0 : Math.random() < .5 ? PI / 2 : rnd(0, PI);   // 선은 나란히, 면은 줄지어
+                       const step = thin || src.t === 'point' ? rnd(.06, .16) : clamp(src.s * 2 * rnd(1.15, 1.6), .08, .6);
+                       for (let i = 1; i <= n && g.els.length < MAX_EL; i++) { const e = copy(src); e.x += Math.cos(ang) * step * i; e.y += Math.sin(ang) * step * i; g.els.push(e); } }],
+    ['덜어내기', g => { const n = Math.min(g.els.length - 1, 1 + rint(Math.min(3, Math.ceil(g.els.length / 2)))); for (let i = 0; i < n; i++) g.els.splice(rint(g.els.length), 1);
+                       for (const e of g.els) if (e.t !== 'point') e.s *= rnd(1, 1.35); }],
+    ['더하기',   g => { for (let i = 1 + rint(2); i > 0 && g.els.length < MAX_EL; i--) g.els.splice(rint(g.els.length + 1), 0, fresh()); }],
+    ['바꾸기',   g => { for (let i = 1 + rint(2); i > 0; i--) morph(pick(g.els)); }],
+    ['물들이기', g => recolor(g)],
+    ['잘라내기', g => { const t = pick(g.els), fx = clamp(t.x + gauss() * .2, -.6, .6), fy = clamp(t.y + gauss() * .2, -.6, .6), f = rnd(1.5, 2.3);
+                       for (const e of g.els) { e.x = fx + (e.x - fx) * f; e.y = fy + (e.y - fy) * f; e.s *= f; } }],
+    ['구부리기', g => { let any = false;
+                       for (const e of g.els) {
+                         if (e.t === 'line' && Math.random() < .7) { e.t = 'curve'; e.q = waves(2 + rint(3)); any = true; }
+                         else if (e.t === 'curve') { reshape(e); if (e.q.length < 6) e.q.push(-Math.sign(e.q[e.q.length - 1] || 1) * rnd(.3, .8)); e.q = e.q.map(v => v * rnd(1.1, 1.5)); any = true; }
+                       }
+                       if (!any && g.els.length < MAX_EL) { const e = fresh('curve'); e.q = waves(3 + rint(3)); g.els.push(e); } }],
+    ['뒤집기',   g => mirror(g, Math.random() < .7)],
+    ['정렬하기', g => { const grid = [-2 / 3, -1 / 3, 0, 1 / 3, 2 / 3];
+                       for (const e of g.els) { e.x = near(grid, e.x); e.y = near(grid, e.y); if (ORIENTED[e.t]) e.a = Math.round(e.a / (PI / 4)) * PI / 4; } }],
+    ['다듬기',   g => { smallMove(g); smallMove(g); }],
+  ];
+  function ideate(g, name, fn) {
+    const m = clone(g);
+    fn(m);
+    if (name !== '다듬기') for (let i = rint(2); i > 0; i--) smallMove(m);   // 곁들이는 작은 수
+    m.els.forEach(tidy);
+    m.els = m.els.filter(visible);
+    return m.els.length ? finish(m) : null;
+  }
+
+  /* ── 그리기 ── */
+  function curvePath(c, x, y, s, e) {   // 현 위에 고르게 놓인 조절점들을 지나는 매끈한 곡선 (Catmull-Rom)
+    const ca = Math.cos(e.a), sa = Math.sin(e.a), n = e.q.length, P = [];
+    for (let i = 0; i <= n + 1; i++) {
+      const u = -1 + 2 * i / (n + 1), v = i === 0 || i === n + 1 ? 0 : e.q[i - 1];
+      P.push([x + (u * ca - v * sa) * s, y + (u * sa + v * ca) * s]);
+    }
+    c.moveTo(P[0][0], P[0][1]);
+    for (let i = 0; i < P.length - 1; i++) {
+      const p0 = P[Math.max(0, i - 1)], p1 = P[i], p2 = P[i + 1], p3 = P[Math.min(P.length - 1, i + 2)];
+      c.bezierCurveTo(p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6, p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6, p2[0], p2[1]);
+    }
+  }
+  function drawG(c, g, x0, y0, h, alpha) {
+    if (h < 6) { c.globalAlpha = alpha * .95; c.fillStyle = g.key; c.beginPath(); c.arc(x0, y0, Math.max(.9, h * .5), 0, TAU); c.fill(); return; }   // 멀리서는 대표색 한 점
+    c.save();
+    c.beginPath(); c.rect(x0 - h, y0 - h, 2 * h, 2 * h); c.clip();   // 평면 밖은 잘린다
+    for (const e of g.els) {
+      const x = x0 + e.x * h, y = y0 + e.y * h, s = e.s * h;
+      c.globalAlpha = alpha * e.o;
+      c.fillStyle = c.strokeStyle = g.rgb[e.c];
+      c.lineWidth = Math.max(.6, e.w * h);
+      c.beginPath();
+      if (e.t === 'point') { c.arc(x, y, Math.max(.9, s), 0, TAU); c.fill(); }
+      else if (e.t === 'circle') { c.arc(x, y, s, 0, TAU); e.f ? c.fill() : c.stroke(); }
+      else if (e.t === 'line') { const dx = Math.cos(e.a) * s, dy = Math.sin(e.a) * s; c.moveTo(x - dx, y - dy); c.lineTo(x + dx, y + dy); c.stroke(); }
+      else if (e.t === 'curve') { curvePath(c, x, y, s, e); c.stroke(); }
+      else {
+        const ca = Math.cos(e.a), sa = Math.sin(e.a), hh = s * e.r;
+        for (const [u, v] of [[-s, -hh], [s, -hh], [s, hh], [-s, hh]]) c.lineTo(x + u * ca - v * sa, y + u * sa + v * ca);
+        c.closePath(); e.f ? c.fill() : c.stroke();
+      }
+    }
+    c.restore();
+  }
+
+  /* 변주끼리 서로 충분히 다르도록: 작은 썸네일(색 포함)로 렌더링해 비교 */
+  const LR = 22, lc = document.createElement('canvas'); lc.width = lc.height = LR;
+  const lx = lc.getContext('2d', { willReadFrequently: true });
+  function sig(g) {
+    lx.globalAlpha = 1; lx.fillStyle = '#000'; lx.fillRect(0, 0, LR, LR);
+    drawG(lx, g, LR / 2, LR / 2, LR * .45, 1);
+    const d = lx.getImageData(0, 0, LR, LR).data, v = new Float32Array(LR * LR * 3);
+    let ink = 0;
+    for (let i = 0; i < LR * LR; i++) {
+      const r = d[i * 4] / 255, gr = d[i * 4 + 1] / 255, b = d[i * 4 + 2] / 255;
+      v[i * 3] = r; v[i * 3 + 1] = gr; v[i * 3 + 2] = b; ink += .2126 * r + .7152 * gr + .0722 * b;
+    }
+    return { v, ink };
+  }
+  const dist = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) { const d = a[i] - b[i]; s += d * d; } return Math.sqrt(s); };
+
+  /* ── 나무 ── */
+  let nodes = [], cur = null, stem = new Set(), hover = null, lastPick = 0, chosen = false;
+  const dying = [], dust = [];
+
+  function node(g, parent, slot, idea) {
+    let wx = 0, wy = 0;
+    if (parent) { const a = parent.fan[slot]; wx = parent.wx + Math.sin(a); wy = parent.wy - Math.cos(a); }
+    const n = { g, parent, slot, idea, wx, wy, kids: [], fan: null, tried: new Set(), visited: false, sig: null, hov: false, wait: 0,
+                dx: parent ? parent.wx : wx, dy: parent ? parent.wy : wy, ds: 0, da: 0 };
+    nodes.push(n);
+    return n;
+  }
+
+  function grow(n) {   // 비어 있는 자리마다 서로 다른 발상 하나씩
+    if (!n.fan) n.fan = portrait ? [-.9, -.45, 0, .45, .9] : [-1.14, -.57, 0, .57, 1.14];   // 평면끼리 겹치지 않는 간격
+    const used = new Set(n.kids.map(k => k.slot)), free = [];
+    for (let i = 0; i < SLOTS; i++) if (!used.has(i)) free.push(i);
+    if (!free.length) return;
+    n.sig = n.sig || sig(n.g);
+    const here = new Set(n.kids.map(k => k.idea));
+    const plan = shuffle(IDEAS.filter(([name]) => name !== '다듬기' && !here.has(name)))
+      .sort((a, b) => n.tried.has(a[0]) - n.tried.has(b[0]))   // 이 자리에서 아직 안 해 본 발상부터
+      .slice(0, free.length);
+    if (!here.has('다듬기') && Math.random() < .45) plan[plan.length - 1] = IDEAS[IDEAS.length - 1];   // 가끔은 지금 것을 다듬는 길도
+    const refs = [n.sig.v, ...n.kids.map(k => k.sig.v)], made = [];
+    for (const [name, fn] of plan) {
+      let best = null, score = -Infinity;
+      for (let t = 0; t < 4; t++) {   // 같은 발상으로 몇 번 그려 보고, 다른 갈래들과 가장 다른 것을
+        const g = ideate(n.g, name, fn); if (!g) continue;
+        const s = sig(g);
+        let sc = Infinity; for (const r of refs) sc = Math.min(sc, dist(s.v, r));
+        if (name === '다듬기') sc = -Math.abs(dist(s.v, n.sig.v) - 1.6);   // 다듬기는 보일 만큼만 조금
+        if (sc > score) { score = sc; best = { g, s, name }; }
+      }
+      if (best) { made.push(best); refs.push(best.s.v); n.tried.add(name); }
+    }
+    made.sort((a, b) => a.s.ink - b.s.ink);   // 왼쪽: 덜어낸 쪽, 오른쪽: 더한 쪽
+    const t0 = performance.now();
+    made.forEach((c, i) => { const k = node(c.g, n, free[i], c.name); k.sig = c.s; k.wait = t0 + 90 * i; n.kids.push(k); });
+  }
+
+  function go(n) {
+    cur = n; n.visited = true; lastPick = performance.now();
+    stem = new Set(); for (let p = n; p; p = p.parent) stem.add(p);
+    if (n.kids.length < SLOTS) setTimeout(() => { if (cur === n) grow(n); }, n.parent ? 280 : 150);
+  }
+  function reroll() {   // 이 중엔 없다 — 다른 발상들. 흩어진 것들은 먼지로 남는다
+    const gone = cur.kids.filter(k => !k.visited);
+    if (!gone.length) return;
+    cur.kids = cur.kids.filter(k => k.visited);
+    for (const k of gone) {
+      nodes.splice(nodes.indexOf(k), 1); dying.push(k);
+      for (let i = 0; i < 7; i++) dust.push({ x: k.wx + gauss() * .06, y: k.wy + gauss() * .06 });
+    }
+    if (dust.length > 5000) dust.splice(0, dust.length - 5000);
+    lastPick = performance.now();
+    const n = cur; setTimeout(() => { if (cur === n) grow(n); }, 260);
+  }
+
+  const OPT = () => portrait ? .16 : .2;
+  function target(n) {   // [크기, 밝기]
+    if (n === cur) return [.32, 1];
+    if (n.parent === cur) return [n.hov ? OPT() * 1.08 : OPT(), n.hov ? 1 : n.visited ? .7 : .9];
+    if (n === cur.parent) return [n.hov ? .15 : .13, n.hov ? .95 : .5];
+    if (n.visited) return stem.has(n) ? [.1, .45] : [.09, .22];
+    return [.055, .14];
+  }
+  const layer = n => n === cur ? 5 : n.parent === cur ? 4 : n === cur.parent ? 3 : n.visited ? (stem.has(n) ? 2 : 1) : 0;
+
+  /* ── 카메라 ── */
+  const cam = { x: 0, y: 0, k: 300 };
+  let zoom = 1, overview = false, idleAt = performance.now();
+  const base = () => Math.min(W / (portrait ? 2.15 : 2.45), H / 2.75);
+  const S = (x, y) => [W / 2 + (x - cam.x) * cam.k, H / 2 + (y - cam.y) * cam.k];
+  function camTarget() {
+    if (overview) {
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const n of nodes) { x0 = Math.min(x0, n.wx); x1 = Math.max(x1, n.wx); y0 = Math.min(y0, n.wy); y1 = Math.max(y1, n.wy); }
+      return [(x0 + x1) / 2, (y0 + y1) / 2, Math.min(base() * zoom, W / (x1 - x0 + 1.4), H / (y1 - y0 + 1.4))];
+    }
+    return [cur.wx, cur.wy, base() * zoom];
+  }
+
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = innerWidth; H = innerHeight; portrait = W / H < .8;
+    cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+    cv.style.width = W + 'px'; cv.style.height = H + 'px';
+  }
+
+  function thread(p, n, a) {
+    const [x0, y0] = S(p.dx, p.dy), [x1, y1] = S(n.dx, n.dy);
+    const dx = x1 - x0, dy = y1 - y0, L = Math.hypot(dx, dy);
+    const r0 = p.ds * cam.k * 1.15 + 3, r1 = n.ds * cam.k * 1.15 + 3;
+    if (L <= r0 + r1 || a < .003) return;
+    ctx.globalAlpha = a; ctx.beginPath();
+    ctx.moveTo(x0 + dx / L * r0, y0 + dy / L * r0); ctx.lineTo(x1 - dx / L * r1, y1 - dy / L * r1); ctx.stroke();
+  }
+
+  /* 지금의 선택지 주변은 비워 둔다 — 지난 갈래가 겹쳐 보이지 않도록 */
+  let far = 0;   // 멀리 볼수록 1에 가까움
+  function clear(n) {
+    if (n === cur || n.parent === cur || n === cur.parent) return 1;
+    let d = Math.hypot(n.dx - cur.wx, n.dy - cur.wy);
+    for (const k of cur.kids) d = Math.min(d, Math.hypot(n.dx - k.wx, n.dy - k.wy));
+    const f = clamp((d - .26) / .3, 0, 1);
+    return f + (1 - f) * far;
+  }
+
+  function draw() {
+    far = clamp(1 - cam.k / base(), 0, 1);
+    const boost = 1 + 1.6 * far;
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.globalAlpha = 1; ctx.fillStyle = BG; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = INK; ctx.globalAlpha = .16;   // 망설임의 먼지
+    for (const d of dust) { const [x, y] = S(d.x, d.y); if (x > -2 && y > -2 && x < W + 2 && y < H + 2) ctx.fillRect(x - .6, y - .6, 1.2, 1.2); }
+    ctx.strokeStyle = INK; ctx.lineWidth = 1;   // 줄기와 곁가지
+    for (const n of nodes) {
+      const p = n.parent; if (!p || p === cur) continue;
+      const a = (stem.has(n) ? .3 : n.visited ? .12 : .055) * boost;
+      thread(p, n, Math.min(.6, a) * Math.min(1, n.da * 6) * Math.min(clear(n), clear(p)));
+    }
+    const order = nodes.slice().sort((a, b) => layer(a) - layer(b));
+    for (const n of dying.concat(order)) {
+      const a = Math.min(1, n.da * (layer(n) < 3 ? boost : 1)) * clear(n);
+      if (a < .004) continue;
+      const [x, y] = S(n.dx, n.dy), h = n.ds * cam.k;
+      if (x < -h - 30 || y < -h - 9 || x > W + h + 30 || y > H + h + 30) continue;
+      if (layer(n) >= 3 && h > 12) { ctx.globalAlpha = a * .09; ctx.strokeStyle = INK; ctx.lineWidth = 1; ctx.strokeRect(x - h, y - h, 2 * h, 2 * h); }   // 기초 평면: 배치를 가늠하는 가장자리
+      drawG(ctx, n.g, x, y, h, a);
+      if (LABELS && n.idea && n.parent === cur && h > 18) {   // 이 갈래가 나온 발상
+        ctx.globalAlpha = a * (n.hov ? .85 : .34); ctx.fillStyle = INK;
+        ctx.font = `300 ${portrait ? 10 : 11}px ${SERIF}`; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+        if ('letterSpacing' in ctx) ctx.letterSpacing = '2px';
+        ctx.fillText(n.idea, x, y + h + 9);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  let prevT = performance.now();
+  function frame(t) {
+    const dt = Math.min(.05, (t - prevT) / 1000); prevT = t;
+    if (!overview && t - idleAt > 15000 && nodes.length > 8) overview = true;
+    const [tx, ty, tk] = camTarget(), fc = calm ? 1 : 1 - Math.exp(-dt * (overview ? 1.1 : 4.5));
+    cam.x += (tx - cam.x) * fc; cam.y += (ty - cam.y) * fc; cam.k += (tk - cam.k) * fc;
+    const f = 1 - Math.exp(-dt * 7), fp = calm ? 1 : f;
+    for (const n of nodes) {
+      if (n.wait && t < n.wait) continue;
+      const [s, a] = target(n);
+      n.ds += (s - n.ds) * f; n.da += (a - n.da) * f;
+      n.dx += (n.wx - n.dx) * fp; n.dy += (n.wy - n.dy) * fp;
+    }
+    for (let i = dying.length - 1; i >= 0; i--) { const n = dying[i]; n.ds *= 1 - f * .6; n.da *= 1 - f * 1.4; if (n.da < .01) dying.splice(i, 1); }
+    draw();
+    requestAnimationFrame(frame);
+  }
+
+  /* ── 입력 ── */
+  function hit(px, py) {
+    let best = null, bd = Infinity;
+    for (const n of [cur, cur.parent, ...cur.kids]) {
+      if (!n || n.da < .05) continue;
+      const [x, y] = S(n.dx, n.dy), d = Math.hypot(px - x, py - y);
+      if (d < n.ds * cam.k + 8 && d < bd) { bd = d; best = n; }
+    }
+    return best;
+  }
+  function setHover(h) {
+    if (h === hover) return;
+    if (hover) hover.hov = false;
+    hover = h; if (h) h.hov = true;
+    cv.style.cursor = h ? 'pointer' : 'default';
+  }
+  const wake = () => { idleAt = performance.now(); overview = false; };
+  cv.addEventListener('pointermove', e => { wake(); if (e.pointerType === 'mouse') setHover(hit(e.clientX, e.clientY)); });
+  cv.addEventListener('click', e => {
+    wake();
+    if (performance.now() - lastPick < 380) return;
+    const n = hit(e.clientX, e.clientY);
+    if (!n) return;
+    if (n.parent === cur) { go(n); if (!chosen) { chosen = true; word.classList.add('quick'); word.style.opacity = 0; } }
+    else if (n === cur.parent) go(n);
+    else if (n === cur) reroll();
+    setHover(null);
+  });
+  addEventListener('wheel', e => { wake(); zoom = clamp(zoom * Math.exp(-e.deltaY * .0012), .15, 1.5); }, { passive: true });
+  addEventListener('keydown', e => {
+    wake();
+    if (e.key === 'Backspace') e.preventDefault();
+    if ((e.key === 'Backspace' || e.key === 'ArrowDown') && cur.parent) go(cur.parent);
+    if (e.key === 'r' || e.key === 'R') reroll();
+  });
+
+  addEventListener('resize', resize);
+  resize();
+  /* 첫 구성: 다섯 요소가 하나씩 — 따뜻한 흰색, 주홍, 푸른 회색 */
+  const seed = {
+    pal: [[.93, .02, 85], [.66, .19, 35], [.64, .05, 250]],
+    els: [
+      { t: 'circle', x: -.2, y: -.04, s: .44, a: 0, q: [.5], r: 1, f: false, w: .014, c: 0, o: 1 },
+      { t: 'line', x: .02, y: .32, s: .82, a: 0, q: [.5], r: 1, f: false, w: .01, c: 0, o: 1 },
+      { t: 'rect', x: .5, y: .56, s: .17, a: 0, q: [.5], r: 1, f: true, w: .012, c: 2, o: 1 },
+      { t: 'curve', x: .42, y: -.56, s: .36, a: -.18, q: [.5, -.42], r: 1, f: false, w: .014, c: 1, o: 1 },
+      { t: 'point', x: .58, y: -.06, s: .028, a: 0, q: [.5], r: 1, f: true, w: .01, c: 1, o: 1 },
+    ]
+  };
+  seed.els.forEach(tidy);
+  go(node(finish(seed), null, 0, null));
+  cam.x = 0; cam.y = 0; cam.k = base();
+  requestAnimationFrame(frame);
+})();
+</script>
+
+</body>
+</html>

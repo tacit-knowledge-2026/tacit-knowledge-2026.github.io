@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>사이 · Between</title>
+<style>
+  :root { --bg: #050505; color-scheme: dark; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); overscroll-behavior: none; }
+  body { cursor: none; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent;
+         padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  canvas { position: fixed; left: 0; top: 0; display: block; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(() => {
+  const cv = document.getElementById('c');
+  const gl = cv.getContext('webgl', { antialias: false, alpha: false });
+  if (!gl) return;
+  const deriv = gl.getExtension('OES_standard_derivatives');
+
+  const VS = 'attribute vec2 p; void main() { gl_Position = vec4(p, 0., 1.); }';
+  const FS = (deriv ? '#extension GL_OES_standard_derivatives : enable\n#define DERIV 1\n' : '') + `
+    precision highp float;
+    uniform vec2 R; uniform float T, DP; uniform vec2 V;
+    float h(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+    float n(vec2 p) { vec2 i = floor(p), f = fract(p), u = f * f * (3. - 2. * f);
+      return mix(mix(h(i), h(i + vec2(1., 0.)), u.x), mix(h(i + vec2(0., 1.)), h(i + vec2(1., 1.)), u.x), u.y); }
+    float fb(vec2 p) { float s = 0., a = .5; for (int i = 0; i < 4; i++) { s += a * n(p); p = p * 2.03 + 7.1; a *= .5; } return s; }
+    // 한 겹의 얇은 천: 가로로 흐르는 실, 조금씩 어긋난 결
+    float threads(vec2 p, vec2 s, float per) {
+      float f = p.y / per + 2.4 * (fb(p / 300. + s) - .5) + .2 * (fb(p / 47. + s * 1.7) - .5);
+      float g = fract(f), d = min(g, 1. - g);
+    #ifdef DERIV
+      float aa = fwidth(f) * .9;
+    #else
+      float aa = 1.1 / (per * DP);
+    #endif
+      return 1. - smoothstep(.19 - aa, .19 + aa, d);
+    }
+    void main() {
+      vec2 p = gl_FragCoord.xy / DP, c = R * .5;
+      float m = min(R.x, R.y), r = length(p - c) / (m * .62);
+      vec3 light = vec3(1., .9, .76) * exp(-r * r * 1.5) * 1.12 + vec3(.012, .011, .01);
+      float a = threads(p, vec2(1.3, 7.1), 4.6);
+      float an = V.x * .05 + .003 * sin(T * .07), sc = 1. + V.y * .03 + .002 * sin(T * .05 + 1.);
+      vec2 q = mat2(cos(an), sin(an), -sin(an), cos(an)) * (p - c) / sc + c + V * vec2(18., 14.);
+      float b = threads(q, vec2(5.9, 2.4), 4.72);
+      vec3 col = light * (1. - .72 * a) * (1. - .72 * b);
+      col += (h(gl_FragCoord.xy + fract(T * 7.)) - .5) / 255.;
+      gl_FragColor = vec4(col, 1.);
+    }`;
+  const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(prog); gl.useProgram(prog);
+  const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  const U = n => gl.getUniformLocation(prog, n), uR = U('R'), uT = U('T'), uDP = U('DP'), uV = U('V');
+
+  let W = 0, H = 0, DPR = 1;
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2); W = innerWidth; H = innerHeight;
+    cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR); cv.style.width = W + 'px'; cv.style.height = H + 'px';
+    gl.viewport(0, 0, cv.width, cv.height);
+  }
+  const view = { x: 0, y: 0, tx: 0, ty: 0 };
+  let touching = false;
+  const aim = e => { view.tx = (e.clientX / W - .5) * 2; view.ty = (.5 - e.clientY / H) * 2; };
+  addEventListener('pointermove', e => { if (e.pointerType === 'mouse' || touching) aim(e); });
+  addEventListener('pointerdown', e => { touching = e.pointerType !== 'mouse'; aim(e); });
+  addEventListener('pointerup', () => { touching = false; });
+
+  let last = performance.now(), t = Math.random() * 100;
+  function frame(now) {
+    const dt = Math.min(.05, (now - last) / 1000); last = now; t += dt;
+    const f = 1 - Math.exp(-dt * 2.4);   // 천이 미끄러지듯 따라온다
+    view.x += (view.tx - view.x) * f; view.y += (view.ty - view.y) * f;
+    gl.uniform2f(uR, W, H); gl.uniform1f(uT, t); gl.uniform1f(uDP, DPR); gl.uniform2f(uV, view.x, view.y);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    requestAnimationFrame(frame);
+  }
+  addEventListener('resize', resize);
+  resize();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
